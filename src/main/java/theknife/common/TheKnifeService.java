@@ -14,6 +14,8 @@ public interface TheKnifeService extends Remote {
 
     boolean validaDomicilio(String domicilio) throws RemoteException; // ← AGGIUNTA
 
+    boolean impostaPosizioneGuest(String indirizzo) throws RemoteException;
+
     // Ricerca ristoranti
     // fasciaPrezzo = numero di simboli ("$$" -> 2); idUtente/raggioKm servono solo senza città scelta
     List<Ristorante> cercaRistorante(String citta, String cucina, Integer fasciaPrezzo, Boolean delivery,

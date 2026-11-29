@@ -52,7 +52,7 @@ public class AddressController {
             new Operazione<Boolean>() {
                 @Override
                 public Boolean esegui() throws Exception {
-                    return GestoreRichieste.getInstance().getService().validaDomicilio(indirizzo);
+                    return GestoreRichieste.getInstance().getService().impostaPosizioneGuest(indirizzo);
                 }
             },
             new Esito<Boolean>() {

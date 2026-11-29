@@ -20,8 +20,19 @@ public class TheKnifeServiceImpl implements TheKnifeService {
     private RistoranteDAO ristoranteDAO;
     private RecensioneDAO recensioneDAO;
 
-    // Coordinate del domicilio già calcolate: Nominatim si chiama una volta per utente, non a ogni ricerca
-    private final Map<Integer, double[]> coordinateUtenti = new ConcurrentHashMap<>();
+    // Coordinate del domicilio già calcolate: Nominatim si chiama una volta per
+    // utente, non a ogni ricerca
+    private final static Map<Integer, double[]> coordinateUtenti = new ConcurrentHashMap<>();
+
+    private double[] coordinateGuest;
+
+    private synchronized void setCoordinateGuest(double[] coord) {
+        this.coordinateGuest = coord;
+    }
+
+    private synchronized double[] getCoordinateGuest() {
+        return this.coordinateGuest;
+    }
 
     public TheKnifeServiceImpl() {
         this.dbManager = new DBManager();
@@ -32,6 +43,7 @@ public class TheKnifeServiceImpl implements TheKnifeService {
 
     @Override
     public Utente login(String username, String passwordCifrata) throws RemoteException {
+        setCoordinateGuest(null);
         return utenteDAO.autentica(username, passwordCifrata);
     }
 
@@ -54,9 +66,12 @@ public class TheKnifeServiceImpl implements TheKnifeService {
             Double lat = null;
             Double lon = null;
 
-            // La posizione serve solo senza città scelta e per un utente registrato (l'ospite non ha domicilio)
-            if ((citta == null || citta.isBlank()) && idUtente != null) {
-                double[] coord = coordinateDomicilio(idUtente);
+            // La posizione serve solo senza città scelta e per un utente registrato
+            // (l'ospite non ha domicilio)
+            if (citta == null || citta.isBlank()) {
+                double[] coord = (idUtente != null)
+                        ? coordinateDomicilio(idUtente)
+                        : getCoordinateGuest();
                 if (coord != null) {
                     lat = coord[0];
                     lon = coord[1];
@@ -213,15 +228,33 @@ public class TheKnifeServiceImpl implements TheKnifeService {
         }
     }
 
-    public static void main(String[] args) {
-    try {
-        TheKnifeServiceFactoryImpl factory = new TheKnifeServiceFactoryImpl();
-        Registry registry = LocateRegistry.createRegistry(1099);
-        registry.rebind("TheKnifeFactory", factory);
-        System.out.println("Server TheKnife avviato sulla porta 1099.");
-    } catch (Exception e) {
-        System.err.println("Errore nell'avvio del server RMI:");
-        e.printStackTrace();
+    @Override
+    public boolean impostaPosizioneGuest(String indirizzo) throws RemoteException {
+        if (indirizzo == null || indirizzo.isBlank()) {
+            return false;
+        }
+        try {
+            float[] f = GeoTheKnife.getLatitudineLongitudine(indirizzo);
+            if (f == null) {
+                return false;
+            }
+            setCoordinateGuest(new double[] { f[0], f[1] });
+            return true;
+        } catch (IOException e) {
+            e.printStackTrace();
+            return false;
+        }
     }
-}
+
+    public static void main(String[] args) {
+        try {
+            TheKnifeServiceFactoryImpl factory = new TheKnifeServiceFactoryImpl();
+            Registry registry = LocateRegistry.createRegistry(1099);
+            registry.rebind("TheKnifeFactory", factory);
+            System.out.println("Server TheKnife avviato sulla porta 1099.");
+        } catch (Exception e) {
+            System.err.println("Errore nell'avvio del server RMI:");
+            e.printStackTrace();
+        }
+    }
 }

@@ -2,9 +2,6 @@ package theknife.client;
 
 import javafx.beans.value.ChangeListener;
 import javafx.beans.value.ObservableValue;
-import javafx.collections.FXCollections;
-import javafx.collections.ObservableList;
-import javafx.collections.transformation.FilteredList;
 import javafx.fxml.FXML;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.Parent;
@@ -13,8 +10,8 @@ import javafx.scene.layout.GridPane;
 import theknife.common.Ristorante;
 import theknife.common.Utente;
 
+import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Predicate;
 
 public class HomeController {
 
@@ -48,9 +45,9 @@ public class HomeController {
     private int paginaCorrente = 1;
     private int numeroRichiesta = 0; // solo thread JavaFX
 
-    // Elenco completo delle città e la sua vista filtrata mentre l'utente digita
-    private final ObservableList<String> tutteLeCitta = FXCollections.observableArrayList();
-    private FilteredList<String> cittaFiltrate;
+    // Elenco completo delle città caricate dal server
+    private final List<String> tutteLeCitta = new ArrayList<>();
+    private boolean aggiornandoCitta = false;
 
     public void init(Utente utente) {
         this.utente = utente;
@@ -85,30 +82,34 @@ public class HomeController {
         comboPrezzo.setValue("Tutti");
         */
 
-        // Città: elenco filtrato per prefisso mentre l'utente digita
-        cittaFiltrate = new FilteredList<>(tutteLeCitta, new Predicate<String>() {
-            @Override
-            public boolean test(String c) {
-                return true;
-            }
-        });
-        comboCitta.setItems(cittaFiltrate);
+        // Città: filtro manuale con ArrayList mentre l'utente digita
         comboCitta.getEditor().textProperty().addListener(new ChangeListener<String>() {
             @Override
             public void changed(ObservableValue<? extends String> obs, String vecchio, String nuovo) {
-                // scelta appena fatta dall'elenco: niente filtro
+                if (aggiornandoCitta) return;
                 if (nuovo != null && nuovo.equals(comboCitta.getValue())) return;
 
-                final String filtro = (nuovo == null) ? "" : nuovo.trim().toLowerCase();
-                cittaFiltrate.setPredicate(new Predicate<String>() {
-                    @Override
-                    public boolean test(String c) {
-                        return filtro.isEmpty() || c.toLowerCase().startsWith(filtro);
+                String filtro = (nuovo == null) ? "" : nuovo.trim().toLowerCase();
+                List<String> filtrate = new ArrayList<>();
+
+                for (String c : tutteLeCitta) {
+                    if (filtro.isEmpty() || c.toLowerCase().startsWith(filtro)) {
+                        filtrate.add(c);
                     }
-                });
-                if (!filtro.isEmpty() && comboCitta.getEditor().isFocused()
-                        && !cittaFiltrate.isEmpty()) {
+                }
+
+                aggiornandoCitta = true;
+                comboCitta.getItems().setAll(filtrate);
+                if (nuovo != null && !nuovo.equals(comboCitta.getEditor().getText())) {
+                    comboCitta.getEditor().setText(nuovo);
+                    comboCitta.getEditor().positionCaret(nuovo.length());
+                }
+                aggiornandoCitta = false;
+
+                if (!filtro.isEmpty() && comboCitta.getEditor().isFocused() && !filtrate.isEmpty()) {
                     comboCitta.show();
+                } else {
+                    comboCitta.hide();
                 }
             }
         });
@@ -148,7 +149,11 @@ public class HomeController {
             new Esito<List<String>>() {
                 @Override
                 public void successo(List<String> citta) {
-                    tutteLeCitta.setAll(citta);
+                    tutteLeCitta.clear();
+                    if (citta != null) {
+                        tutteLeCitta.addAll(citta);
+                    }
+                    comboCitta.getItems().setAll(tutteLeCitta);
                 }
 
                 @Override
@@ -172,9 +177,10 @@ public class HomeController {
         Integer valStelle = spinnerValutazione.getValue();
         final Integer stelleMin = (valStelle != null && valStelle > 0) ? valStelle : null;
 
-        // Due modalità: con una città scelta si ignora la posizione; altrimenti
-        // ristoranti entro il raggio dal domicilio dell'utente (lo risolve il server
-        // a partire dall'id; un ospite non ha domicilio, quindi nessun filtro di distanza).
+        // Se non è stata scelta una città:
+        // - utente registrato -> invia il suo id (il server usa il domicilio salvato nel DB)
+        // - guest -> invia idUtente = null (il server usa le coordinate salvate da AddressView)
+        // In entrambi i casi viene applicato il raggioKm dello slider.
         final Integer idUtente = (citta == null && utente != null) ? Integer.valueOf(utente.getId()) : null;
         final Integer raggioKm = (citta == null) ? Integer.valueOf((int) sliderRaggio.getValue()) : null;
 

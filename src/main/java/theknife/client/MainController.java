@@ -13,9 +13,12 @@ import java.security.MessageDigest;
 
 public class MainController {
 
-    @FXML private TextField usernameField;
-    @FXML private PasswordField passwordField;
-    @FXML private Label errorLabel;
+    @FXML
+    private TextField usernameField;
+    @FXML
+    private PasswordField passwordField;
+    @FXML
+    private Label errorLabel;
 
     private static final String CLASS_OK = "field-ok";
     private static final String CLASS_ERROR = "field-error";
@@ -48,8 +51,10 @@ public class MainController {
     }
 
     private void mostraErrore(String messaggio, boolean erroreUsername, boolean errorePassword) {
-        if (erroreUsername) setFieldState(usernameField, true);
-        if (errorePassword) setFieldState(passwordField, true);
+        if (erroreUsername)
+            setFieldState(usernameField, true);
+        if (errorePassword)
+            setFieldState(passwordField, true);
         errorLabel.setText(messaggio);
         errorLabel.setVisible(true);
         errorLabel.setManaged(true);
@@ -57,7 +62,8 @@ public class MainController {
 
     @FXML
     private void handleLogin() {
-        if (inAttesa) return;
+        if (inAttesa)
+            return;
         resetStato();
         final String username = usernameField.getText().trim();
         final String password = passwordField.getText();
@@ -79,62 +85,65 @@ public class MainController {
         final String passwordCifrata = cifra(password);
 
         GestoreRichieste.getInstance().exec(
-            new Operazione<Utente>() {
-                @Override
-                public Utente esegui() throws Exception {
-                    return GestoreRichieste.getInstance().getService().login(username, passwordCifrata);
-                }
-            },
-            new Esito<Utente>() {
-                @Override
-                public void successo(Utente utente) {
-                    inAttesa = false;
-                    if (usernameField.getScene() == null) return;
-                    if (utente == null) {
-                        mostraErrore("Username o password errati.", true, true);
-                        return;
+                new Operazione<Utente>() {
+                    @Override
+                    public Utente esegui() throws Exception {
+                        return GestoreRichieste.getInstance().getService().login(username, passwordCifrata);
                     }
-                    apriHome(utente);
-                }
+                },
+                new Esito<Utente>() {
+                    @Override
+                    public void successo(Utente utente) {
+                        inAttesa = false;
+                        if (usernameField.getScene() == null)
+                            return;
+                        if (utente == null) {
+                            mostraErrore("Username o password errati.", true, true);
+                            return;
+                        }
+                        apriHome(utente);
+                    }
 
-                @Override
-                public void errore(Exception e) {
-                    inAttesa = false;
-                    mostraErrore("Impossibile contattare il server: " + e.getMessage(), false, false);
-                    e.printStackTrace();
-                }
-            });
+                    @Override
+                    public void errore(Exception e) {
+                        inAttesa = false;
+                        mostraErrore("Impossibile contattare il server: " + e.getMessage(), false, false);
+                        e.printStackTrace();
+                    }
+                });
     }
 
     @FXML
     private void handleGuest() {
-        if (inAttesa) return;
+        if (inAttesa)
+            return;
         resetStato();
         inAttesa = true;
 
         GestoreRichieste.getInstance().exec(
-            new Operazione<Boolean>() {
-                @Override
-                public Boolean esegui() throws Exception {
-                    GestoreRichieste.getInstance().getService(); // verifica che il server risponda
-                    return Boolean.TRUE;
-                }
-            },
-            new Esito<Boolean>() {
-                @Override
-                public void successo(Boolean ok) {
-                    inAttesa = false;
-                    if (usernameField.getScene() == null) return;
-                    apriAddress();
-                }
+                new Operazione<Boolean>() {
+                    @Override
+                    public Boolean esegui() throws Exception {
+                        GestoreRichieste.getInstance().getService(); // verifica che il server risponda
+                        return Boolean.TRUE;
+                    }
+                },
+                new Esito<Boolean>() {
+                    @Override
+                    public void successo(Boolean ok) {
+                        inAttesa = false;
+                        if (usernameField.getScene() == null)
+                            return;
+                        apriAddress();
+                    }
 
-                @Override
-                public void errore(Exception e) {
-                    inAttesa = false;
-                    mostraErrore("Impossibile contattare il server: " + e.getMessage(), false, false);
-                    e.printStackTrace();
-                }
-            });
+                    @Override
+                    public void errore(Exception e) {
+                        inAttesa = false;
+                        mostraErrore("Impossibile contattare il server: " + e.getMessage(), false, false);
+                        e.printStackTrace();
+                    }
+                });
         apriAddress();
     }
 
