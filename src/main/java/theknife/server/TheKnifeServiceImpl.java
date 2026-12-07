@@ -22,7 +22,9 @@ public class TheKnifeServiceImpl implements TheKnifeService {
 
     // Coordinate del domicilio già calcolate: Nominatim si chiama una volta per
     // utente, non a ogni ricerca
+    // Aggiungi questo campo accanto a coordinateUtenti in TheKnifeServiceImpl.java
     private final static Map<Integer, double[]> coordinateUtenti = new ConcurrentHashMap<>();
+    private final static Map<String, double[]> coordinateCitta = new ConcurrentHashMap<>();
 
     private double[] coordinateGuest;
 
@@ -65,10 +67,19 @@ public class TheKnifeServiceImpl implements TheKnifeService {
         try {
             Double lat = null;
             Double lon = null;
+            String filtroCitta = null;
 
-            // La posizione serve solo senza città scelta e per un utente registrato
-            // (l'ospite non ha domicilio)
-            if (citta == null || citta.isBlank()) {
+            if (citta != null && !citta.isBlank()) {
+                // Mutua esclusione: usa le coordinate della città e ignora domicilio/guest
+                double[] coord = coordinatePerCitta(citta);
+                if (coord != null) {
+                    lat = coord[0];
+                    lon = coord[1];
+                } else {
+                    // Fallback testuale se Nominatim non trova la città
+                    filtroCitta = citta;
+                }
+            } else {
                 double[] coord = (idUtente != null)
                         ? coordinateDomicilio(idUtente)
                         : getCoordinateGuest();
@@ -77,12 +88,30 @@ public class TheKnifeServiceImpl implements TheKnifeService {
                     lon = coord[1];
                 }
             }
-            return ristoranteDAO.cerca(citta, cucina, fasciaPrezzo, delivery, prenotazione, stelleMin,
+
+            return ristoranteDAO.cerca(filtroCitta, cucina, fasciaPrezzo, delivery, prenotazione, stelleMin,
                     lat, lon, raggioKm, pagina);
         } catch (Exception e) {
             e.printStackTrace();
             return List.of();
         }
+    }
+
+    private double[] coordinatePerCitta(String citta) {
+        String chiave = citta.trim().toLowerCase();
+        double[] coord = coordinateCitta.get(chiave);
+        if (coord == null) {
+            try {
+                float[] f = GeoTheKnife.getLatitudineLongitudine(citta.trim());
+                if (f != null) {
+                    coord = new double[] { f[0], f[1] };
+                    coordinateCitta.put(chiave, coord);
+                }
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
+        }
+        return coord;
     }
 
     // null se l'utente non ha un domicilio o Nominatim non lo trova/non risponde:

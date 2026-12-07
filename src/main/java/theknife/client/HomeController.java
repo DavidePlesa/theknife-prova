@@ -77,10 +77,8 @@ public class HomeController {
         }
 
         // Fascia di prezzo: stringhe come nel database ("$", "$$", ...)
-        /*
         comboPrezzo.getItems().addAll("Tutti", "$", "$$", "$$$", "$$$$");
         comboPrezzo.setValue("Tutti");
-        */
 
         // Città: filtro manuale con ArrayList mentre l'utente digita
         comboCitta.getEditor().textProperty().addListener(new ChangeListener<String>() {
@@ -113,9 +111,6 @@ public class HomeController {
                 }
             }
         });
-
-        // Con una città scelta il raggio non si applica: lo slider si disattiva
-        sliderRaggio.disableProperty().bind(comboCitta.getEditor().textProperty().isNotEmpty());
     }
 
     @FXML
@@ -177,14 +172,16 @@ public class HomeController {
         Integer valStelle = spinnerValutazione.getValue();
         final Integer stelleMin = (valStelle != null && valStelle > 0) ? valStelle : null;
 
-        // Se non è stata scelta una città:
-        // - utente registrato -> invia il suo id (il server usa il domicilio salvato nel DB)
-        // - guest -> invia idUtente = null (il server usa le coordinate salvate da AddressView)
-        // In entrambi i casi viene applicato il raggioKm dello slider.
+        // Mutua esclusione tra città e indirizzo utente/guest:
+        // - se citta != null -> idUtente = null (il server usa le coordinate della città)
+        // - se citta == null -> idUtente valorizzato per utente registrato, null per guest
+        // In entrambi i casi il raggio viene sempre applicato.
         final Integer idUtente = (citta == null && utente != null) ? Integer.valueOf(utente.getId()) : null;
-        final Integer raggioKm = (citta == null) ? Integer.valueOf((int) sliderRaggio.getValue()) : null;
+        final Integer raggioKm = Integer.valueOf((int) sliderRaggio.getValue());
 
-        titoloRistoranti.setText(citta != null ? "Ristoranti a " + citta : "Ristoranti Vicini");
+        titoloRistoranti.setText(citta != null
+                ? "Ristoranti entro " + raggioKm + " km da " + citta
+                : "Ristoranti Vicini");
 
         final int pagina = paginaCorrente;
         final int idRichiesta = ++numeroRichiesta;
