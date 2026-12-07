@@ -9,8 +9,7 @@ public class GeoTheKnife {
      * Verifica se un indirizzo esiste tramite Nominatim.
      */
     public static boolean domicilioEsistente(String domicilio) throws IOException {
-        String urlString = "https://nominatim.openstreetmap.org/search?q="
-                + domicilio.replace(" ", "+") + "&format=json&limit=1";
+        String urlString = "https://nominatim.openstreetmap.org/search?q=" + domicilio.replace(" ", "+") + "&format=json&limit=1";
         URL url = URI.create(urlString).toURL();
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestProperty("User-Agent", "TheKnifeApp/1.0");
@@ -25,8 +24,7 @@ public class GeoTheKnife {
      * Restituisce null se l'indirizzo non è trovato.
      */
     public static float[] getLatitudineLongitudine(String indirizzo) throws IOException {
-        String urlString = "https://nominatim.openstreetmap.org/search?q="
-                + indirizzo.replace(" ", "+") + "&format=json&limit=1";
+        String urlString = "https://nominatim.openstreetmap.org/search?q=" + indirizzo.replace(" ", "+") + "&format=json&limit=1";
         URL url = URI.create(urlString).toURL();
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestProperty("User-Agent", "TheKnifeApp/1.0");

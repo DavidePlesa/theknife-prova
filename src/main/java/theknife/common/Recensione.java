@@ -4,6 +4,8 @@ import java.io.Serializable;
 
 public class Recensione implements Serializable {
 
+    private static final long serialVersionUID = 1L;
+
     private int id;
     private int idRistorante;
     private int idUtente;

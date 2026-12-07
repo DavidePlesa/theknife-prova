@@ -6,6 +6,7 @@
 /* Stile delle Label (Testi) */
 .label {
     -fx-text-fill: #4da046 !important;
+     -fx-font-size: 28px;
     -fx-font-weight: bold;
 }
 

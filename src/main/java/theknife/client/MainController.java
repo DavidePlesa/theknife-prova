@@ -144,7 +144,6 @@ public class MainController {
                         e.printStackTrace();
                     }
                 });
-        apriAddress();
     }
 
     @FXML

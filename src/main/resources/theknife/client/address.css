@@ -31,8 +31,6 @@
     -fx-border-color: #333333;
     -fx-border-radius: 5;
     -fx-background-radius: 5;
-    -fx-padding: 10 12 10 12;
-    -fx-font-size: 14px;
 }
 
 .text-field:focused, .text-input:focused {

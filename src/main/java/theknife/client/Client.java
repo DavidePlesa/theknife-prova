@@ -24,13 +24,7 @@ public class Client extends Application {
         }
     }
 
-    @Override
-    public void stop() {
-        GestoreRichieste.getInstance().chiudi();
-    }
-
     public static void main(String[] args) {
-        System.setProperty("sun.rmi.transport.tcp.responseTimeout", "5000");
         launch(args);
     }
 }

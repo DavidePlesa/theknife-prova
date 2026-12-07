@@ -1,0 +1,3280 @@
+﻿=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\client\AddressController.java ===
+package theknife.client;
+
+import javafx.fxml.FXML;
+import javafx.fxml.FXMLLoader;
+import javafx.scene.Parent;
+import javafx.scene.control.Control;
+import javafx.scene.control.Label;
+import javafx.scene.control.TextField;
+
+public class AddressController {
+
+    @FXML private TextField addressField;
+    @FXML private Label errorLabel;
+
+    private static final String CLASS_OK = "field-ok";
+    private static final String CLASS_ERROR = "field-error";
+
+    private boolean inAttesa = false;
+
+    private void resetStato() {
+        setFieldState(addressField, false);
+        errorLabel.setVisible(false);
+        errorLabel.setManaged(false);
+    }
+
+    private void setFieldState(Control field, boolean error) {
+        field.getStyleClass().removeAll(CLASS_OK, CLASS_ERROR);
+        field.getStyleClass().add(error ? CLASS_ERROR : CLASS_OK);
+    }
+
+    private void mostraErrore(String messaggio, boolean erroreCampo) {
+        if (erroreCampo) setFieldState(addressField, true);
+        errorLabel.setText(messaggio);
+        errorLabel.setVisible(true);
+        errorLabel.setManaged(true);
+    }
+
+    @FXML
+    private void handleConferma() {
+        if (inAttesa) return;
+        resetStato();
+        final String indirizzo = addressField.getText().trim();
+
+        if (indirizzo.isEmpty()) {
+            mostraErrore("Inserisci un indirizzo o una cittÃ  per continuare.", true);
+            return;
+        }
+
+        inAttesa = true;
+
+        GestoreRichieste.getInstance().exec(
+            new Operazione<Boolean>() {
+                @Override
+                public Boolean esegui() throws Exception {
+                    return GestoreRichieste.getInstance().getService().impostaPosizioneGuest(indirizzo);
+                }
+            },
+            new Esito<Boolean>() {
+                @Override
+                public void successo(Boolean valido) {
+                    inAttesa = false;
+                    if (addressField.getScene() == null) return;
+                    if (!Boolean.TRUE.equals(valido)) {
+                        mostraErrore("Indirizzo non trovato. Riprova.", true);
+                        return;
+                    }
+                    apriHome();
+                }
+
+                @Override
+                public void errore(Exception e) {
+                    inAttesa = false;
+                    mostraErrore("Impossibile contattare il server: " + e.getMessage(), false);
+                    e.printStackTrace();
+                }
+            });
+    }
+
+    private void apriHome() {
+        try {
+            FXMLLoader loader = new FXMLLoader(getClass().getResource("HomeView.fxml"));
+            Parent root = loader.load();
+            HomeController controller = loader.getController();
+            controller.init(null);
+            SceneManager.cambiaView(addressField, root, "TheKnife - Home");
+        } catch (Exception e) {
+            mostraErrore("Errore nel caricamento della home.", false);
+            e.printStackTrace();
+        }
+    }
+
+    @FXML
+    private void handleIndietro() {
+        try {
+            FXMLLoader loader = new FXMLLoader(getClass().getResource("MainView.fxml"));
+            Parent root = loader.load();
+            SceneManager.cambiaView(addressField, root, "TheKnife - Login");
+        } catch (Exception e) {
+            mostraErrore("Errore nel ritorno alla schermata di login.", false);
+            e.printStackTrace();
+        }
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\client\Client.java ===
+package theknife.client;
+
+import java.io.IOException;
+import javafx.application.Application;
+import javafx.fxml.FXMLLoader;
+import javafx.scene.Parent;
+import javafx.scene.Scene;
+import javafx.stage.Stage;
+
+public class Client extends Application {
+
+    @Override
+    public void start(Stage primaryStage) {
+        try {
+            FXMLLoader loader = new FXMLLoader(getClass().getResource("MainView.fxml"));
+            Parent root = loader.load();
+            Scene scene = new Scene(root);
+            primaryStage.setTitle("TheKnife - Client");
+            primaryStage.setScene(scene);
+            primaryStage.show();
+        } catch (IOException e) {
+            System.err.println("Errore durante il caricamento del file FXML");
+            e.printStackTrace();
+        }
+    }
+
+    public static void main(String[] args) {
+        launch(args);
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\client\Esito.java ===
+package theknife.client;
+
+public interface Esito<T> {
+    void successo(T risultato);
+    void errore(Exception e);
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\client\GestoreRichieste.java ===
+package theknife.client;
+
+import javafx.application.Platform;
+import theknife.common.TheKnifeService;
+import theknife.common.TheKnifeServiceFactory;
+
+import java.rmi.RemoteException;
+import java.rmi.registry.LocateRegistry;
+import java.rmi.registry.Registry;
+
+public final class GestoreRichieste {
+
+    private static final GestoreRichieste ISTANZA = new GestoreRichieste();
+    private TheKnifeService servizio;
+
+    private GestoreRichieste() {
+    }
+
+    public static GestoreRichieste getInstance() {
+        return ISTANZA;
+    }
+
+    /**
+     * Synchronized perchÃ© in HomeController.init() partono due Slave insieme
+     * (caricaCitta e caricaRistoranti): cosÃ¬ solo il primo fa la lookup e
+     * entrambi condividono la stessa sessione remota (e le coordinateGuest).
+     */
+    public synchronized TheKnifeService getService() throws Exception {
+        if (servizio == null) {
+            Registry registry = LocateRegistry.getRegistry("localhost", 1099);
+            TheKnifeServiceFactory factory = (TheKnifeServiceFactory) registry.lookup("TheKnifeFactory");
+            servizio = factory.getService();
+        }
+        return servizio;
+    }
+
+    private synchronized void resetService() {
+        servizio = null;
+    }
+
+    /** Master (thread JavaFX): crea e avvia uno Slave dedicato per la richiesta. */
+    public <T> void exec(Operazione<T> operazione, Esito<T> esito) {
+        Slave<T> slave = new Slave<T>(operazione, esito);
+        slave.setDaemon(true);
+        slave.start();
+    }
+
+    /** Slave: esegue una singola operazione RMI in background e aggiorna la GUI. */
+    private class Slave<T> extends Thread {
+        private final Operazione<T> operazione;
+        private final Esito<T> esito;
+
+        Slave(Operazione<T> operazione, Esito<T> esito) {
+            super("Slave-RMI");
+            this.operazione = operazione;
+            this.esito = esito;
+        }
+
+        @Override
+        public void run() {
+            try {
+                final T risultato = operazione.esegui();
+                Platform.runLater(new Runnable() {
+                    @Override
+                    public void run() {
+                        esito.successo(risultato);
+                    }
+                });
+            } catch (final Exception ex) {
+                if (ex instanceof RemoteException) {
+                    resetService();
+                }
+                Platform.runLater(new Runnable() {
+                    @Override
+                    public void run() {
+                        esito.errore(ex);
+                    }
+                });
+            }
+        }
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\client\HomeController.java ===
+package theknife.client;
+
+import javafx.beans.value.ChangeListener;
+import javafx.beans.value.ObservableValue;
+import javafx.fxml.FXML;
+import javafx.fxml.FXMLLoader;
+import javafx.scene.Parent;
+import javafx.scene.control.*;
+import javafx.scene.layout.GridPane;
+import theknife.common.Ristorante;
+import theknife.common.Utente;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class HomeController {
+
+    private static final int PAGE_SIZE = 10;
+    private static final int COLONNE_GRIGLIA = 3;
+
+    // --- Top bar ---
+    @FXML private Label benvenutoLabel;
+    @FXML private Label inizialeLabel;
+
+    // --- Sidebar filters ---
+    @FXML private ComboBox<String> comboCucina;
+    @FXML private ComboBox<String> comboCitta;
+    @FXML private ComboBox<String> comboPrezzo;
+    @FXML private Spinner<Integer> spinnerValutazione;
+    @FXML private CheckBox checkDelivery;
+    @FXML private CheckBox checkPrenotazione;
+    @FXML private Slider sliderRaggio;
+    @FXML private Label raggioValore;
+    @FXML private Button btnLogout;
+
+    // --- Center ---
+    @FXML private Label titoloRistoranti;
+    @FXML private Label labelRisultati;
+    @FXML private GridPane gridPane;
+    @FXML private Button btnPrev;
+    @FXML private Button btnNext;
+    @FXML private Label labelPagina;
+
+    private Utente utente;
+    private int paginaCorrente = 1;
+    private int numeroRichiesta = 0; // solo thread JavaFX
+
+    // Elenco completo delle cittÃ  caricate dal server
+    private final List<String> tutteLeCitta = new ArrayList<>();
+    private boolean aggiornandoCitta = false;
+
+    public void init(Utente utente) {
+        this.utente = utente;
+
+        if (utente != null) {
+            benvenutoLabel.setText(utente.getNome() + "!");
+            inizialeLabel.setText(String.valueOf(utente.getNome().charAt(0)).toUpperCase());
+        } else {
+            benvenutoLabel.setText("Guest!");
+            inizialeLabel.setText("?");
+        }
+        caricaCitta();
+        caricaRistoranti();
+    }
+
+    @FXML
+    public void initialize() {
+        sliderRaggio.valueProperty().addListener(new ChangeListener<Number>() {
+            @Override
+            public void changed(ObservableValue<? extends Number> obs, Number oldVal, Number newVal) {
+                raggioValore.setText(newVal.intValue() + " km");
+            }
+        });
+
+        if (spinnerValutazione.getValueFactory() == null) {
+            spinnerValutazione.setValueFactory(new SpinnerValueFactory.IntegerSpinnerValueFactory(0, 5, 0));
+        }
+
+        // Fascia di prezzo: stringhe come nel database ("$", "$$", ...)
+        /*
+        comboPrezzo.getItems().addAll("Tutti", "$", "$$", "$$$", "$$$$");
+        comboPrezzo.setValue("Tutti");
+        */
+
+        // CittÃ : filtro manuale con ArrayList mentre l'utente digita
+        comboCitta.getEditor().textProperty().addListener(new ChangeListener<String>() {
+            @Override
+            public void changed(ObservableValue<? extends String> obs, String vecchio, String nuovo) {
+                if (aggiornandoCitta) return;
+                if (nuovo != null && nuovo.equals(comboCitta.getValue())) return;
+
+                String filtro = (nuovo == null) ? "" : nuovo.trim().toLowerCase();
+                List<String> filtrate = new ArrayList<>();
+
+                for (String c : tutteLeCitta) {
+                    if (filtro.isEmpty() || c.toLowerCase().startsWith(filtro)) {
+                        filtrate.add(c);
+                    }
+                }
+
+                aggiornandoCitta = true;
+                comboCitta.getItems().setAll(filtrate);
+                if (nuovo != null && !nuovo.equals(comboCitta.getEditor().getText())) {
+                    comboCitta.getEditor().setText(nuovo);
+                    comboCitta.getEditor().positionCaret(nuovo.length());
+                }
+                aggiornandoCitta = false;
+
+                if (!filtro.isEmpty() && comboCitta.getEditor().isFocused() && !filtrate.isEmpty()) {
+                    comboCitta.show();
+                } else {
+                    comboCitta.hide();
+                }
+            }
+        });
+
+        // Con una cittÃ  scelta il raggio non si applica: lo slider si disattiva
+        sliderRaggio.disableProperty().bind(comboCitta.getEditor().textProperty().isNotEmpty());
+    }
+
+    @FXML
+    private void handleCerca() {
+        paginaCorrente = 1;
+        caricaRistoranti();
+    }
+
+    @FXML
+    private void handlePrev() {
+        if (paginaCorrente > 1) {
+            paginaCorrente--;
+            caricaRistoranti();
+        }
+    }
+
+    @FXML
+    private void handleNext() {
+        paginaCorrente++;
+        caricaRistoranti();
+    }
+
+    private void caricaCitta() {
+        GestoreRichieste.getInstance().exec(
+            new Operazione<List<String>>() {
+                @Override
+                public List<String> esegui() throws Exception {
+                    return GestoreRichieste.getInstance().getService().elencoCitta();
+                }
+            },
+            new Esito<List<String>>() {
+                @Override
+                public void successo(List<String> citta) {
+                    tutteLeCitta.clear();
+                    if (citta != null) {
+                        tutteLeCitta.addAll(citta);
+                    }
+                    comboCitta.getItems().setAll(tutteLeCitta);
+                }
+
+                @Override
+                public void errore(Exception e) {
+                    e.printStackTrace();
+                }
+            });
+    }
+
+    private void caricaRistoranti() {
+        final String citta = normalizzaCombo(comboCitta);
+        final String cucina = normalizzaCombo(comboCucina);
+        final Boolean delivery = checkDelivery.isSelected() ? Boolean.TRUE : null;
+        final Boolean prenotazione = checkPrenotazione.isSelected() ? Boolean.TRUE : null;
+
+        // "$$" -> 2: il server confronta il numero di simboli del prezzo
+        String prezzo = comboPrezzo.getValue();
+        final Integer fasciaPrezzo = (prezzo == null || prezzo.equals("Tutti"))
+                ? null : Integer.valueOf(prezzo.length());
+
+        Integer valStelle = spinnerValutazione.getValue();
+        final Integer stelleMin = (valStelle != null && valStelle > 0) ? valStelle : null;
+
+        // Se non Ã¨ stata scelta una cittÃ :
+        // - utente registrato -> invia il suo id (il server usa il domicilio salvato nel DB)
+        // - guest -> invia idUtente = null (il server usa le coordinate salvate da AddressView)
+        // In entrambi i casi viene applicato il raggioKm dello slider.
+        final Integer idUtente = (citta == null && utente != null) ? Integer.valueOf(utente.getId()) : null;
+        final Integer raggioKm = (citta == null) ? Integer.valueOf((int) sliderRaggio.getValue()) : null;
+
+        titoloRistoranti.setText(citta != null ? "Ristoranti a " + citta : "Ristoranti Vicini");
+
+        final int pagina = paginaCorrente;
+        final int idRichiesta = ++numeroRichiesta;
+
+        labelRisultati.setText("Ricerca in corso...");
+        btnPrev.setDisable(true);
+        btnNext.setDisable(true);
+
+        GestoreRichieste.getInstance().exec(
+            new Operazione<List<Ristorante>>() {
+                @Override
+                public List<Ristorante> esegui() throws Exception {
+                    return GestoreRichieste.getInstance().getService().cercaRistorante(
+                            citta, cucina, fasciaPrezzo, delivery, prenotazione, stelleMin,
+                            idUtente, raggioKm, pagina);
+                }
+            },
+            new Esito<List<Ristorante>>() {
+                @Override
+                public void successo(List<Ristorante> risultato) {
+                    if (idRichiesta != numeroRichiesta) return; // risposta obsoleta
+                    aggiornaGriglia(risultato);
+                }
+
+                @Override
+                public void errore(Exception e) {
+                    if (idRichiesta != numeroRichiesta) return;
+                    e.printStackTrace();
+                    labelRisultati.setText("Errore di connessione al server.");
+                    btnPrev.setDisable(paginaCorrente <= 1);
+                }
+            });
+    }
+
+    private void aggiornaGriglia(List<Ristorante> ristoranti) {
+        gridPane.getChildren().clear();
+        labelPagina.setText("Pagina " + paginaCorrente);
+        btnPrev.setDisable(paginaCorrente <= 1);
+
+        if (ristoranti == null || ristoranti.isEmpty()) {
+            labelRisultati.setText("Nessun ristorante trovato.");
+            btnNext.setDisable(true);
+            return;
+        }
+
+        int col = 0;
+        int row = 0;
+
+        for (Ristorante r : ristoranti) {
+            try {
+                FXMLLoader loader = new FXMLLoader(getClass().getResource("RestaurantCardView.fxml"));
+                Parent card = loader.load();
+
+                RestaurantCardController cardController = loader.getController();
+                cardController.setRistorante(r);
+
+                gridPane.add(card, col, row);
+
+                col++;
+                if (col == COLONNE_GRIGLIA) {
+                    col = 0;
+                    row++;
+                }
+            } catch (Exception ex) {
+                ex.printStackTrace();
+            }
+        }
+
+        labelRisultati.setText("Mostrati " + ristoranti.size() + " ristoranti");
+        btnNext.setDisable(ristoranti.size() < PAGE_SIZE);
+    }
+
+    private String normalizzaCombo(ComboBox<String> combo) {
+        String val = combo.isEditable() ? combo.getEditor().getText() : combo.getValue();
+        if (val == null || val.isBlank() || val.equalsIgnoreCase("Tutte")) {
+            return null;
+        }
+        return val.trim();
+    }
+
+    @FXML
+    private void handleLogout() {
+        numeroRichiesta++; // eventuali risposte in arrivo vengono scartate
+        try {
+            FXMLLoader loader = new FXMLLoader(getClass().getResource("MainView.fxml"));
+            Parent root = loader.load();
+            SceneManager.cambiaView(benvenutoLabel, root, "TheKnife - Login");
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\client\MainController.java ===
+package theknife.client;
+
+import javafx.fxml.FXML;
+import javafx.fxml.FXMLLoader;
+import javafx.scene.Parent;
+import javafx.scene.control.Control;
+import javafx.scene.control.Label;
+import javafx.scene.control.PasswordField;
+import javafx.scene.control.TextField;
+import theknife.common.Utente;
+
+import java.security.MessageDigest;
+
+public class MainController {
+
+    @FXML
+    private TextField usernameField;
+    @FXML
+    private PasswordField passwordField;
+    @FXML
+    private Label errorLabel;
+
+    private static final String CLASS_OK = "field-ok";
+    private static final String CLASS_ERROR = "field-error";
+
+    private boolean inAttesa = false; // solo thread JavaFX
+
+    private String cifra(String password) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest(password.getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : hash)
+                sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            throw new RuntimeException("Errore cifratura", e);
+        }
+    }
+
+    private void resetStato() {
+        setFieldState(usernameField, false);
+        setFieldState(passwordField, false);
+        errorLabel.setVisible(false);
+        errorLabel.setManaged(false);
+    }
+
+    private void setFieldState(Control field, boolean error) {
+        field.getStyleClass().removeAll(CLASS_OK, CLASS_ERROR);
+        field.getStyleClass().add(error ? CLASS_ERROR : CLASS_OK);
+    }
+
+    private void mostraErrore(String messaggio, boolean erroreUsername, boolean errorePassword) {
+        if (erroreUsername)
+            setFieldState(usernameField, true);
+        if (errorePassword)
+            setFieldState(passwordField, true);
+        errorLabel.setText(messaggio);
+        errorLabel.setVisible(true);
+        errorLabel.setManaged(true);
+    }
+
+    @FXML
+    private void handleLogin() {
+        if (inAttesa)
+            return;
+        resetStato();
+        final String username = usernameField.getText().trim();
+        final String password = passwordField.getText();
+
+        if (username.isEmpty() && password.isEmpty()) {
+            mostraErrore("Inserisci username e password.", true, true);
+            return;
+        }
+        if (username.isEmpty()) {
+            mostraErrore("Inserisci il tuo username.", true, false);
+            return;
+        }
+        if (password.isEmpty()) {
+            mostraErrore("Inserisci la tua password.", false, true);
+            return;
+        }
+
+        inAttesa = true;
+        final String passwordCifrata = cifra(password);
+
+        GestoreRichieste.getInstance().exec(
+                new Operazione<Utente>() {
+                    @Override
+                    public Utente esegui() throws Exception {
+                        return GestoreRichieste.getInstance().getService().login(username, passwordCifrata);
+                    }
+                },
+                new Esito<Utente>() {
+                    @Override
+                    public void successo(Utente utente) {
+                        inAttesa = false;
+                        if (usernameField.getScene() == null)
+                            return;
+                        if (utente == null) {
+                            mostraErrore("Username o password errati.", true, true);
+                            return;
+                        }
+                        apriHome(utente);
+                    }
+
+                    @Override
+                    public void errore(Exception e) {
+                        inAttesa = false;
+                        mostraErrore("Impossibile contattare il server: " + e.getMessage(), false, false);
+                        e.printStackTrace();
+                    }
+                });
+    }
+
+    @FXML
+    private void handleGuest() {
+        if (inAttesa)
+            return;
+        resetStato();
+        inAttesa = true;
+
+        GestoreRichieste.getInstance().exec(
+                new Operazione<Boolean>() {
+                    @Override
+                    public Boolean esegui() throws Exception {
+                        GestoreRichieste.getInstance().getService(); // verifica che il server risponda
+                        return Boolean.TRUE;
+                    }
+                },
+                new Esito<Boolean>() {
+                    @Override
+                    public void successo(Boolean ok) {
+                        inAttesa = false;
+                        if (usernameField.getScene() == null)
+                            return;
+                        apriAddress();
+                    }
+
+                    @Override
+                    public void errore(Exception e) {
+                        inAttesa = false;
+                        mostraErrore("Impossibile contattare il server: " + e.getMessage(), false, false);
+                        e.printStackTrace();
+                    }
+                });
+        apriAddress();
+    }
+
+    @FXML
+    private void handleRegistrati() {
+        try {
+            FXMLLoader loader = new FXMLLoader(getClass().getResource("RegisterView.fxml"));
+            Parent root = loader.load();
+            SceneManager.cambiaView(usernameField, root, "TheKnife - Registrazione");
+        } catch (Exception e) {
+            mostraErrore("Errore nel caricamento della vista.", false, false);
+            e.printStackTrace();
+        }
+    }
+
+    private void apriHome(Utente utente) {
+        try {
+            FXMLLoader loader = new FXMLLoader(getClass().getResource("HomeView.fxml"));
+            Parent root = loader.load();
+            HomeController controller = loader.getController();
+            controller.init(utente);
+            SceneManager.cambiaView(usernameField, root, "TheKnife - Home");
+        } catch (Exception e) {
+            mostraErrore("Errore nel caricamento della home.", false, false);
+            e.printStackTrace();
+        }
+    }
+
+    private void apriAddress() {
+        try {
+            FXMLLoader loader = new FXMLLoader(getClass().getResource("AddressView.fxml"));
+            Parent root = loader.load();
+            SceneManager.cambiaView(usernameField, root, "TheKnife - Inserisci Indirizzo");
+        } catch (Exception e) {
+            mostraErrore("Errore nel caricamento della vista indirizzo.", false, false);
+            e.printStackTrace();
+        }
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\client\Operazione.java ===
+package theknife.client;
+
+public interface Operazione<T> {
+    T esegui() throws Exception;
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\client\RegisterController.java ===
+package theknife.client;
+
+import javafx.fxml.FXML;
+import javafx.fxml.FXMLLoader;
+import javafx.scene.Parent;
+import javafx.scene.control.Control;
+import javafx.scene.control.Label;
+import javafx.scene.control.PasswordField;
+import javafx.scene.control.RadioButton;
+import javafx.scene.control.TextField;
+import theknife.common.TheKnifeService;
+
+import java.security.MessageDigest;
+
+public class RegisterController {
+
+    @FXML private TextField nomeField;
+    @FXML private TextField cognomeField;
+    @FXML private TextField usernameField;
+    @FXML private PasswordField passwordField;
+    @FXML private TextField domicilioField;
+    @FXML private RadioButton radioCliente;
+    @FXML private RadioButton radioRistoratore;
+    @FXML private Label errorLabel;
+
+    private static final String CLASS_OK = "field-ok";
+    private static final String CLASS_ERROR = "field-error";
+
+    private boolean inAttesa = false; // solo thread JavaFX
+
+    private String cifra(String password) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest(password.getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : hash)
+                sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            throw new RuntimeException("Errore cifratura", e);
+        }
+    }
+
+    private void setFieldState(Control field, boolean error) {
+        field.getStyleClass().removeAll(CLASS_OK, CLASS_ERROR);
+        field.getStyleClass().add(error ? CLASS_ERROR : CLASS_OK);
+    }
+
+    private void resetStato() {
+        for (Control c : new Control[] { nomeField, cognomeField, usernameField, passwordField, domicilioField })
+            setFieldState(c, false);
+        errorLabel.setVisible(false);
+        errorLabel.setManaged(false);
+    }
+
+    private void mostraErrore(String messaggio, Control... campiErrore) {
+        for (Control c : campiErrore)
+            setFieldState(c, true);
+        errorLabel.setText(messaggio);
+        errorLabel.setVisible(true);
+        errorLabel.setManaged(true);
+    }
+
+    @FXML
+    private void handleRegistrati() {
+        if (inAttesa) return;
+        resetStato();
+
+        final String nome = nomeField.getText().trim();
+        final String cognome = cognomeField.getText().trim();
+        final String username = usernameField.getText().trim();
+        final String password = passwordField.getText();
+        final String domicilio = domicilioField.getText().trim();
+        final String ruolo = radioCliente.isSelected() ? "cliente" : "ristoratore";
+
+        if (nome.isEmpty()) {
+            mostraErrore("Inserisci il tuo nome.", nomeField);
+            return;
+        }
+        if (cognome.isEmpty()) {
+            mostraErrore("Inserisci il tuo cognome.", cognomeField);
+            return;
+        }
+        if (username.isEmpty()) {
+            mostraErrore("Scegli un username.", usernameField);
+            return;
+        }
+        if (password.isEmpty()) {
+            mostraErrore("Inserisci una password.", passwordField);
+            return;
+        }
+
+        inAttesa = true;
+        final String passwordCifrata = cifra(password);
+
+        // Codici: 0 = ok, 1 = domicilio non valido, 2 = username giÃ  in uso
+        GestoreRichieste.getInstance().exec(
+            new Operazione<Integer>() {
+                @Override
+                public Integer esegui() throws Exception {
+                    TheKnifeService service = GestoreRichieste.getInstance().getService();
+                    if (!domicilio.isEmpty() && !service.validaDomicilio(domicilio)) {
+                        return Integer.valueOf(1);
+                    }
+                    boolean ok = service.registrazione(nome, cognome, username, passwordCifrata,
+                            domicilio.isEmpty() ? null : domicilio, ruolo);
+                    return Integer.valueOf(ok ? 0 : 2);
+                }
+            },
+            new Esito<Integer>() {
+                @Override
+                public void successo(Integer codice) {
+                    inAttesa = false;
+                    if (nomeField.getScene() == null) return;
+                    if (codice.intValue() == 1) {
+                        mostraErrore("Domicilio non trovato. Inserisci un indirizzo valido.", domicilioField);
+                    } else if (codice.intValue() == 2) {
+                        mostraErrore("Username giÃ  in uso. Scegline un altro.", usernameField);
+                    } else {
+                        handleTornaLogin();
+                    }
+                }
+
+                @Override
+                public void errore(Exception e) {
+                    inAttesa = false;
+                    mostraErrore("Impossibile contattare il server: " + e.getMessage());
+                    e.printStackTrace();
+                }
+            });
+    }
+
+    @FXML
+    private void handleTornaLogin() {
+        try {
+            FXMLLoader loader = new FXMLLoader(getClass().getResource("MainView.fxml"));
+            Parent root = loader.load();
+            SceneManager.cambiaView(nomeField, root, "TheKnife - Login");
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\client\RestaurantCardController.java ===
+package theknife.client;
+
+import javafx.fxml.FXML;
+import javafx.scene.control.Label;
+import theknife.common.Ristorante;
+
+public class RestaurantCardController {
+
+    @FXML private Label nomeLabel;
+    @FXML private Label categoriaLabel;
+    @FXML private Label localitaLabel;
+
+    public void setRistorante(Ristorante r) {
+        nomeLabel.setText(r.getNome());
+        categoriaLabel.setText(r.getTipoCucina() != null ? r.getTipoCucina() : "Cucina non specificata");
+        localitaLabel.setText(r.getLocation() + (r.getPrice() != null ? " â€¢ " + r.getPrice() : ""));
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\client\SceneManager.java ===
+package theknife.client;
+
+import javafx.geometry.Rectangle2D;
+import javafx.scene.Node;
+import javafx.scene.Parent;
+import javafx.stage.Screen;
+import javafx.stage.Stage;
+
+public class SceneManager {
+
+    public static void cambiaView(Node nodoQualsiasi, Parent nuovoRoot, String titolo) {
+        Stage stage = (Stage) nodoQualsiasi.getScene().getWindow();
+        stage.setTitle(titolo);
+        stage.getScene().setRoot(nuovoRoot);
+
+        Rectangle2D screen = Screen.getPrimary().getVisualBounds();
+
+        // Se la risoluzione Ã¨ bassa, massimizza direttamente la finestra cosÃ¬ sfrutta tutto lo spazio
+        if (screen.getWidth() <= 900 || screen.getHeight() <= 650) {
+            stage.setX(screen.getMinX());
+            stage.setY(screen.getMinY());
+            stage.setWidth(screen.getWidth());
+            stage.setHeight(screen.getHeight());
+        } else if (!stage.isMaximized() && !stage.isFullScreen()) {
+            stage.sizeToScene();
+            stage.centerOnScreen();
+        }
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\common\Recensione.java ===
+package theknife.common;
+
+import java.io.Serializable;
+
+public class Recensione implements Serializable {
+
+    private int id;
+    private int idRistorante;
+    private int idUtente;
+    private int stelle;
+    private String testo;
+    private String risposta;
+
+    public Recensione(int id, int idRistorante, int idUtente, int stelle, String testo, String risposta) {
+        this.id = id;
+        this.idRistorante = idRistorante;
+        this.idUtente = idUtente;
+        this.stelle = stelle;
+        this.testo = testo;
+        this.risposta = risposta;
+    }
+
+    public int getId() {
+        return id;
+    }
+
+    public int getIdRistorante() {
+        return idRistorante;
+    }
+
+    public int getIdUtente() {
+        return idUtente;
+    }
+
+    public int getStelle() {
+        return stelle;
+    }
+
+    public String getTesto() {
+        return testo;
+    }
+
+    public String getRisposta() {
+        return risposta;
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\common\Ristorante.java ===
+package theknife.common;
+
+import java.io.Serializable;
+
+public class Ristorante implements Serializable {
+
+    private int id;
+    private String nome;
+    private int idProprietario;
+    // Da luoghi
+    private String location; // nazione/cittÃ 
+    private String address; // indirizzo
+    private double latitudine;
+    private double longitudine;
+    // Da ristorantitheknife
+    private String price; // testo (es. "â‚¬â‚¬", "30-50â‚¬")
+    private String phoneNumber;
+    private String url;
+    private String websiteUrl;
+    private String award;
+    private boolean greenStar;
+    private String facilitiesAndServices;
+    private String description;
+    private boolean delivery;
+    private boolean booking; // prenotazione nel DB si chiama booking
+    // Da tipicucina (puÃ² essere multipla, ma per semplicitÃ  prendiamo la prima)
+    private String tipoCucina;
+
+    public Ristorante(int id, String nome, int idProprietario,
+            String location, String address,
+            double latitudine, double longitudine,
+            String price, String phoneNumber, String url,
+            String websiteUrl, String award, boolean greenStar,
+            String facilitiesAndServices, String description,
+            boolean delivery, boolean booking, String tipoCucina) {
+        this.id = id;
+        this.nome = nome;
+        this.idProprietario = idProprietario;
+        this.location = location;
+        this.address = address;
+        this.latitudine = latitudine;
+        this.longitudine = longitudine;
+        this.price = price;
+        this.phoneNumber = phoneNumber;
+        this.url = url;
+        this.websiteUrl = websiteUrl;
+        this.award = award;
+        this.greenStar = greenStar;
+        this.facilitiesAndServices = facilitiesAndServices;
+        this.description = description;
+        this.delivery = delivery;
+        this.booking = booking;
+        this.tipoCucina = tipoCucina;
+    }
+
+    // Costruttore compatto per liste/ricerca (senza tutti i dettagli)
+    public Ristorante(int id, String nome, int idProprietario,
+            String location, String address,
+            double latitudine, double longitudine,
+            String price, boolean delivery, boolean booking,
+            String tipoCucina) {
+        this(id, nome, idProprietario, location, address,
+                latitudine, longitudine, price, null, null,
+                null, null, false, null, null, delivery, booking, tipoCucina);
+    }
+
+    public int getId() {
+        return id;
+    }
+
+    public String getNome() {
+        return nome;
+    }
+
+    public int getIdProprietario() {
+        return idProprietario;
+    }
+
+    public String getLocation() {
+        return location;
+    }
+
+    public String getAddress() {
+        return address;
+    }
+
+    public double getLatitudine() {
+        return latitudine;
+    }
+
+    public double getLongitudine() {
+        return longitudine;
+    }
+
+    public String getPrice() {
+        return price;
+    }
+
+    public String getPhoneNumber() {
+        return phoneNumber;
+    }
+
+    public String getUrl() {
+        return url;
+    }
+
+    public String getWebsiteUrl() {
+        return websiteUrl;
+    }
+
+    public String getAward() {
+        return award;
+    }
+
+    public boolean isGreenStar() {
+        return greenStar;
+    }
+
+    public String getFacilitiesAndServices() {
+        return facilitiesAndServices;
+    }
+
+    public String getDescription() {
+        return description;
+    }
+
+    public boolean isDelivery() {
+        return delivery;
+    }
+
+    public boolean isBooking() {
+        return booking;
+    }
+
+    public String getTipoCucina() {
+        return tipoCucina;
+    }
+
+    // Alias per compatibilitÃ  col codice esistente
+    public boolean isPrenotazione() {
+        return booking;
+    }
+
+    public String getNazione() {
+        return location;
+    }
+
+    public String getCitta() {
+        return location;
+    }
+
+    public String getIndirizzo() {
+        return address;
+    }
+
+    public int getIdRistoratore() {
+        return idProprietario;
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\common\TheKnifeService.java ===
+package theknife.common;
+
+import java.rmi.Remote;
+import java.rmi.RemoteException;
+import java.util.List;
+
+public interface TheKnifeService extends Remote {
+
+    // Auth
+    Utente login(String username, String passwordCifrata) throws RemoteException;
+
+    boolean registrazione(String nome, String cognome, String username, String passwordCifrata, String luogoDomicilio,
+            String ruolo) throws RemoteException;
+
+    boolean validaDomicilio(String domicilio) throws RemoteException; // â† AGGIUNTA
+
+    boolean impostaPosizioneGuest(String indirizzo) throws RemoteException;
+
+    // Ricerca ristoranti
+    // fasciaPrezzo = numero di simboli ("$$" -> 2); idUtente/raggioKm servono solo senza cittÃ  scelta
+    List<Ristorante> cercaRistorante(String citta, String cucina, Integer fasciaPrezzo, Boolean delivery,
+            Boolean prenotazione, Integer stelleMin, Integer idUtente, Integer raggioKm, int pagina)
+            throws RemoteException;
+
+    // CittÃ  disponibili (per la combobox)
+    List<String> elencoCitta() throws RemoteException;
+
+    // Dettaglio
+    Ristorante visualizzaRistorante(int idRistorante) throws RemoteException;
+
+    List<Recensione> visualizzaRecensioni(int idRistorante) throws RemoteException;
+
+    // Preferiti (clienti)
+    boolean aggiungiPreferito(int idUtente, int idRistorante) throws RemoteException;
+
+    boolean rimuoviPreferito(int idUtente, int idRistorante) throws RemoteException;
+
+    List<Ristorante> visualizzaPreferiti(int idUtente) throws RemoteException;
+
+    // Recensioni (clienti)
+    boolean aggiungiRecensione(int idUtente, int idRistorante, int stelle, String testo) throws RemoteException;
+
+    boolean modificaRecensione(int idRecensione, int stelle, String testo) throws RemoteException;
+
+    boolean eliminaRecensione(int idRecensione) throws RemoteException;
+
+    // Ristoratori
+    boolean aggiungiRistorante(Ristorante r) throws RemoteException;
+
+    boolean rispostaRecensione(int idRecensione, String risposta) throws RemoteException;
+
+    List<Ristorante> visualizzaRistorantiPropri(int idRistoratore) throws RemoteException;
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\common\TheKnifeServiceFactory.java ===
+package theknife.common;
+
+import java.rmi.Remote;
+import java.rmi.RemoteException;
+
+public interface TheKnifeServiceFactory extends Remote {
+    TheKnifeService getService() throws RemoteException;
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\common\Utente.java ===
+package theknife.common;
+
+import java.io.Serializable;
+
+public class Utente implements Serializable {
+
+    private int id;
+    private String nome;
+    private String cognome;
+    private String username;
+    private String ruolo;
+
+    // Costruttore completo (usato dal DAO dopo il login dal DB)
+    public Utente(int id, String nome, String cognome, String username, String ruolo) {
+        this.id = id;
+        this.nome = nome;
+        this.cognome = cognome;
+        this.username = username;
+        this.ruolo = ruolo;
+    }
+
+    // Costruttore senza id (usato per la registrazione)
+    public Utente(String nome, String cognome, String username, String ruolo) {
+        this.id = -1;
+        this.nome = nome;
+        this.cognome = cognome;
+        this.username = username;
+        this.ruolo = ruolo;
+    }
+
+    public int getId() { return id; }
+    public String getNome() { return nome; }
+    public String getCognome() { return cognome; }
+    public String getUsername() { return username; }
+    public String getRuolo() { return ruolo; }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\server\DBManager.java ===
+package theknife.server;
+
+import java.sql.*;
+
+public class DBManager {
+
+    private String url;
+    private String user;
+    private String password;
+
+    public DBManager() {
+        this.url = "jdbc:postgresql://localhost:5432/theknife";
+        this.user = "postgres";
+        this.password = "admin";
+    }
+
+    public DBManager(String url, String user, String password) {
+        this.url = url;
+        this.user = user;
+        this.password = password;
+    }
+
+    //crea una nuova connessione ogni volta invece di restituirne sempre una
+    public Connection getConnection() throws SQLException {
+        return DriverManager.getConnection(url, user, password);
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\server\GeoTheKnife.java ===
+package theknife.server;
+
+import java.io.*;
+import java.net.*;
+
+public class GeoTheKnife {
+
+    /**
+     * Verifica se un indirizzo esiste tramite Nominatim.
+     */
+    public static boolean domicilioEsistente(String domicilio) throws IOException {
+        String urlString = "https://nominatim.openstreetmap.org/search?q=" + domicilio.replace(" ", "+") + "&format=json&limit=1";
+        URL url = URI.create(urlString).toURL();
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestProperty("User-Agent", "TheKnifeApp/1.0");
+        try (BufferedReader rd = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
+            String line = rd.readLine();
+            return line != null && !line.equals("[]");
+        }
+    }
+
+    /**
+     * Ottiene latitudine e longitudine di un indirizzo tramite Nominatim.
+     * Restituisce null se l'indirizzo non Ã¨ trovato.
+     */
+    public static float[] getLatitudineLongitudine(String indirizzo) throws IOException {
+        String urlString = "https://nominatim.openstreetmap.org/search?q=" + indirizzo.replace(" ", "+") + "&format=json&limit=1";
+        URL url = URI.create(urlString).toURL();
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestProperty("User-Agent", "TheKnifeApp/1.0");
+        StringBuilder json = new StringBuilder();
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
+            String line;
+            while ((line = in.readLine()) != null)
+                json.append(line);
+        }
+
+        int latIndex = json.indexOf("\"lat\":\"");
+        int lonIndex = json.indexOf("\"lon\":\"");
+        if (latIndex == -1 || lonIndex == -1) return null;
+
+        float[] coords = new float[2];
+        coords[0] = Float.parseFloat(json.substring(latIndex + 7, json.indexOf("\"", latIndex + 7)));
+        coords[1] = Float.parseFloat(json.substring(lonIndex + 7, json.indexOf("\"", lonIndex + 7)));
+        return coords;
+    }
+
+    /**
+     * Calcola la distanza approssimativa in km tra due coordinate geografiche.
+     */
+    public static double calcolaDistanza(double lat1, double lon1, double lat2, double lon2) {
+        double latDistance = (lat2 - lat1) * 111;
+        double lonDistance = (lon2 - lon1) * 111;
+        return Math.sqrt(latDistance * latDistance + lonDistance * lonDistance);
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\server\RecensioneDAO.java ===
+package theknife.server;
+
+import theknife.common.Recensione;
+import java.sql.*;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Nel database una recensione ha: voto, commento, id_recensione_padre.
+ * Una risposta del ristoratore Ã¨ una riga con id_recensione_padre valorizzato (e voto NULL).
+ * Gli alias "stelle", "testo", "risposta" mantengono invariata la classe Recensione.
+ */
+public class RecensioneDAO {
+
+    private DBManager dbManager;
+
+    public RecensioneDAO(DBManager dbManager) {
+        this.dbManager = dbManager;
+    }
+
+    public List<Recensione> findByRistorante(int idRistorante) throws SQLException {
+        List<Recensione> lista = new ArrayList<>();
+        String query = """
+                SELECT r.id, r.id_ristorante, r.id_utente,
+                       r.voto AS stelle,
+                       r.commento AS testo,
+                       (SELECT f.commento
+                          FROM recensioni f
+                         WHERE f.id_recensione_padre = r.id
+                         ORDER BY f.data_inserimento
+                         LIMIT 1) AS risposta
+                FROM recensioni r
+                WHERE r.id_ristorante = ? AND r.id_recensione_padre IS NULL
+                ORDER BY r.data_inserimento DESC
+                """;
+        try (Connection conn = dbManager.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(query)) {
+            pstmt.setInt(1, idRistorante);
+            try (ResultSet rs = pstmt.executeQuery()) {
+                while (rs.next()) lista.add(mapRecensione(rs));
+            }
+        }
+        return lista;
+    }
+
+    public boolean inserisci(int idUtente, int idRistorante,
+            int stelle, String testo) throws SQLException {
+        String query = """
+                INSERT INTO recensioni (id_ristorante, id_utente, voto, commento)
+                VALUES (?, ?, ?, ?)
+                """;
+        try (Connection conn = dbManager.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(query)) {
+            pstmt.setInt(1, idRistorante);
+            pstmt.setInt(2, idUtente);
+            pstmt.setInt(3, stelle);
+            pstmt.setString(4, testo);
+            return pstmt.executeUpdate() > 0;
+        }
+    }
+
+    public boolean modifica(int id, int stelle, String testo) throws SQLException {
+        // Solo recensioni principali: le risposte non hanno voto
+        String query = """
+                UPDATE recensioni SET voto = ?, commento = ?
+                WHERE id = ? AND id_recensione_padre IS NULL
+                """;
+        try (Connection conn = dbManager.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(query)) {
+            pstmt.setInt(1, stelle);
+            pstmt.setString(2, testo);
+            pstmt.setInt(3, id);
+            return pstmt.executeUpdate() > 0;
+        }
+    }
+
+    public boolean elimina(int id) throws SQLException {
+        // Le eventuali risposte vengono eliminate dal database (ON DELETE CASCADE)
+        String query = "DELETE FROM recensioni WHERE id = ?";
+        try (Connection conn = dbManager.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(query)) {
+            pstmt.setInt(1, id);
+            return pstmt.executeUpdate() > 0;
+        }
+    }
+
+    /**
+     * Aggiunge (o sostituisce) la risposta del ristoratore alla recensione con questo id.
+     * L'autore della risposta Ã¨ il proprietario del ristorante.
+     */
+    public boolean aggiungiRisposta(int id, String risposta) throws SQLException {
+        String aggiorna = "UPDATE recensioni SET commento = ? WHERE id_recensione_padre = ?";
+        String inserisci = """
+                INSERT INTO recensioni (id_ristorante, id_utente, id_recensione_padre, commento)
+                SELECT rec.id_ristorante, rist.id_proprietario, rec.id, ?
+                FROM recensioni rec
+                JOIN ristorantitheknife rist ON rist.id = rec.id_ristorante
+                WHERE rec.id = ? AND rec.id_recensione_padre IS NULL
+                """;
+        try (Connection conn = dbManager.getConnection()) {
+            try (PreparedStatement pstmt = conn.prepareStatement(aggiorna)) {
+                pstmt.setString(1, risposta);
+                pstmt.setInt(2, id);
+                if (pstmt.executeUpdate() > 0)
+                    return true; // esisteva giÃ  una risposta: sostituita
+            }
+            try (PreparedStatement pstmt = conn.prepareStatement(inserisci)) {
+                pstmt.setString(1, risposta);
+                pstmt.setInt(2, id);
+                return pstmt.executeUpdate() > 0;
+            }
+        }
+    }
+
+    private Recensione mapRecensione(ResultSet rs) throws SQLException {
+        return new Recensione(
+            rs.getInt("id"),
+            rs.getInt("id_ristorante"),
+            rs.getInt("id_utente"),
+            rs.getInt("stelle"),
+            rs.getString("testo"),
+            rs.getString("risposta")
+        );
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\server\RistoranteDAO.java ===
+package theknife.server;
+
+import theknife.common.Ristorante;
+import java.sql.*;
+import java.util.ArrayList;
+import java.util.List;
+
+public class RistoranteDAO {
+
+    // Tutte le cucine di un ristorante in una sola stringa ("Italian, Pizza"):
+    // evita le righe duplicate che si ottenevano con il JOIN su ristorante_cucina.
+    // (package-private: la usa anche UtenteDAO)
+    static final String CUCINE_AGG = """
+            (SELECT string_agg(t.nome, ', ' ORDER BY t.nome)
+               FROM ristorante_cucina rc
+               JOIN tipicucina t ON t.id = rc.id_cucina
+              WHERE rc.id_ristorante = r.id) AS tipo_cucina
+            """;
+
+    // Distanza in km con correzione cos(latitudine) sulla longitudine.
+    // Contiene 3 segnaposto: lat, lon, lat.
+    private static final String DISTANZA_KM =
+            "sqrt(power((l.latitudine - ?) * 111.0, 2) "
+          + "+ power((l.longitudine - ?) * 111.0 * cos(radians(?)), 2))";
+
+    private DBManager dbManager;
+
+    public RistoranteDAO(DBManager dbManager) {
+        this.dbManager = dbManager;
+    }
+
+    /**
+     * Due modalitÃ  che si escludono a vicenda:
+     *  - citta != null  -> solo i ristoranti di quella cittÃ , nessun filtro di distanza
+     *                      (citta Ã¨ un valore di luoghi.location, es. "Milan, Italy";
+     *                       va bene anche l'inizio, es. "milan", senza distinzione di maiuscole)
+     *  - citta == null  -> ristoranti entro raggioKm da (lat, lon), ordinati per distanza
+     * Se mancano lat/lon/raggioKm (es. ospite) e non c'Ã¨ cittÃ , nessun filtro geografico.
+     * fasciaPrezzo = numero di simboli del prezzo (1 = "$", 2 = "$$", ...).
+     */
+    public List<Ristorante> cerca(String citta, String cucina, Integer fasciaPrezzo,
+            Boolean delivery, Boolean prenotazione, Integer stelleMin,
+            Double lat, Double lon, Integer raggioKm, int pagina) throws SQLException {
+
+        List<Ristorante> lista = new ArrayList<>();
+        int pageSize = 10;
+        int offset = (pagina - 1) * pageSize;
+
+        boolean hasCitta = citta != null && !citta.isBlank();
+        boolean hasCucina = cucina != null && !cucina.isBlank();
+        boolean perDistanza = !hasCitta && lat != null && lon != null && raggioKm != null;
+
+        StringBuilder query = new StringBuilder(
+                "SELECT r.*, l.location, l.address, l.latitudine, l.longitudine, "
+              + CUCINE_AGG
+              + "FROM ristorantitheknife r "
+              + "JOIN luoghi l ON l.id = r.id_luogo "
+              + "WHERE 1=1 ");
+
+        // L'ordine in cui si accodano i filtri Ã¨ lo stesso dei set... piÃ¹ sotto.
+        if (perDistanza)
+            query.append("AND ").append(DISTANZA_KM).append(" <= ? ");
+        if (hasCitta)
+            query.append("AND starts_with(LOWER(l.location), LOWER(?)) ");
+        if (hasCucina)
+            query.append("""
+                    AND EXISTS (SELECT 1
+                                  FROM ristorante_cucina rc
+                                  JOIN tipicucina t ON t.id = rc.id_cucina
+                                 WHERE rc.id_ristorante = r.id
+                                   AND LOWER(t.nome) = LOWER(?))\s
+                    """);
+        if (fasciaPrezzo != null)
+            query.append("AND char_length(r.price) = ? ");
+        if (delivery != null)
+            query.append("AND r.delivery = ? ");
+        if (prenotazione != null)
+            query.append("AND r.booking = ? ");
+        if (stelleMin != null)
+            query.append("AND (SELECT AVG(voto) FROM recensioni WHERE id_ristorante = r.id) >= ? ");
+
+        if (perDistanza)
+            query.append("ORDER BY ").append(DISTANZA_KM).append(", r.id ");
+        else
+            query.append("ORDER BY r.id ");
+        query.append("LIMIT ? OFFSET ?");
+
+        try (Connection conn = dbManager.getConnection();
+                PreparedStatement pstmt = conn.prepareStatement(query.toString())) {
+            int i = 1;
+            if (perDistanza) {
+                pstmt.setDouble(i++, lat);
+                pstmt.setDouble(i++, lon);
+                pstmt.setDouble(i++, lat);
+                pstmt.setInt(i++, raggioKm);
+            }
+            if (hasCitta)
+                pstmt.setString(i++, citta.trim());
+            if (hasCucina)
+                pstmt.setString(i++, cucina.trim());
+            if (fasciaPrezzo != null)
+                pstmt.setInt(i++, fasciaPrezzo);
+            if (delivery != null)
+                pstmt.setBoolean(i++, delivery);
+            if (prenotazione != null)
+                pstmt.setBoolean(i++, prenotazione);
+            if (stelleMin != null)
+                pstmt.setInt(i++, stelleMin);
+            if (perDistanza) {
+                pstmt.setDouble(i++, lat);
+                pstmt.setDouble(i++, lon);
+                pstmt.setDouble(i++, lat);
+            }
+            pstmt.setInt(i++, pageSize);
+            pstmt.setInt(i, offset);
+
+            try (ResultSet rs = pstmt.executeQuery()) {
+                while (rs.next())
+                    lista.add(mapRistoranteCompatto(rs));
+            }
+        }
+        return lista;
+    }
+
+    /**
+     * Elenco per la combobox: i valori distinti di luoghi.location, cosÃ¬ come sono nel database.
+     */
+    public List<String> elencoCitta() throws SQLException {
+        List<String> citta = new ArrayList<>();
+        String query = "SELECT DISTINCT location FROM luoghi WHERE location IS NOT NULL ORDER BY location";
+        try (Connection conn = dbManager.getConnection();
+                PreparedStatement pstmt = conn.prepareStatement(query);
+                ResultSet rs = pstmt.executeQuery()) {
+            while (rs.next())
+                citta.add(rs.getString(1));
+        }
+        return citta;
+    }
+
+    public Ristorante findById(int id) throws SQLException {
+        String query = "SELECT r.*, l.location, l.address, l.latitudine, l.longitudine, "
+                + CUCINE_AGG
+                + "FROM ristorantitheknife r "
+                + "JOIN luoghi l ON l.id = r.id_luogo "
+                + "WHERE r.id = ?";
+        try (Connection conn = dbManager.getConnection();
+                PreparedStatement pstmt = conn.prepareStatement(query)) {
+            pstmt.setInt(1, id);
+            try (ResultSet rs = pstmt.executeQuery()) {
+                if (rs.next())
+                    return mapRistoranteCompleto(rs);
+            }
+        }
+        return null;
+    }
+
+    public boolean inserisci(Ristorante r) throws SQLException {
+        String queryLuogo = """
+                INSERT INTO luoghi (location, address, latitudine, longitudine)
+                VALUES (?, ?, ?, ?)
+                """;
+        String queryRistorante = """
+                INSERT INTO ristorantitheknife
+                (nome, id_proprietario, id_luogo, price, phone_number, url,
+                 website_url, award, green_star, facilities_and_services,
+                 description, delivery, booking)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """;
+
+        try (Connection conn = dbManager.getConnection()) {
+            conn.setAutoCommit(false); // transazione: o tutto o niente
+            try {
+                int idLuogo;
+                try (PreparedStatement pstmt = conn.prepareStatement(
+                        queryLuogo, Statement.RETURN_GENERATED_KEYS)) {
+                    pstmt.setString(1, r.getLocation());
+                    pstmt.setString(2, r.getAddress());
+                    pstmt.setDouble(3, r.getLatitudine());
+                    pstmt.setDouble(4, r.getLongitudine());
+                    pstmt.executeUpdate();
+                    try (ResultSet keys = pstmt.getGeneratedKeys()) {
+                        if (!keys.next())
+                            throw new SQLException("Inserimento luogo fallito");
+                        idLuogo = keys.getInt(1);
+                    }
+                }
+
+                try (PreparedStatement pstmt = conn.prepareStatement(queryRistorante)) {
+                    pstmt.setString(1, r.getNome());
+                    pstmt.setInt(2, r.getIdProprietario());
+                    pstmt.setInt(3, idLuogo);
+                    pstmt.setString(4, r.getPrice());
+                    pstmt.setString(5, r.getPhoneNumber());
+                    pstmt.setString(6, r.getUrl());
+                    pstmt.setString(7, r.getWebsiteUrl());
+                    pstmt.setString(8, r.getAward());
+                    pstmt.setBoolean(9, r.isGreenStar());
+                    pstmt.setString(10, r.getFacilitiesAndServices());
+                    pstmt.setString(11, r.getDescription());
+                    pstmt.setBoolean(12, r.isDelivery());
+                    pstmt.setBoolean(13, r.isBooking());
+                    boolean ok = pstmt.executeUpdate() > 0;
+                    conn.commit();
+                    return ok;
+                }
+            } catch (SQLException e) {
+                conn.rollback();
+                throw e;
+            }
+        }
+    }
+
+    public List<Ristorante> findByRistoratore(int idRistoratore) throws SQLException {
+        List<Ristorante> lista = new ArrayList<>();
+        String query = "SELECT r.*, l.location, l.address, l.latitudine, l.longitudine, "
+                + CUCINE_AGG
+                + "FROM ristorantitheknife r "
+                + "JOIN luoghi l ON l.id = r.id_luogo "
+                + "WHERE r.id_proprietario = ? "
+                + "ORDER BY r.id";
+        try (Connection conn = dbManager.getConnection();
+                PreparedStatement pstmt = conn.prepareStatement(query)) {
+            pstmt.setInt(1, idRistoratore);
+            try (ResultSet rs = pstmt.executeQuery()) {
+                while (rs.next())
+                    lista.add(mapRistoranteCompatto(rs));
+            }
+        }
+        return lista;
+    }
+
+    private Ristorante mapRistoranteCompleto(ResultSet rs) throws SQLException {
+        return new Ristorante(
+                rs.getInt("id"),
+                rs.getString("nome"),
+                rs.getInt("id_proprietario"),
+                rs.getString("location"),
+                rs.getString("address"),
+                rs.getDouble("latitudine"),
+                rs.getDouble("longitudine"),
+                rs.getString("price"),
+                rs.getString("phone_number"),
+                rs.getString("url"),
+                rs.getString("website_url"),
+                rs.getString("award"),
+                rs.getBoolean("green_star"),
+                rs.getString("facilities_and_services"),
+                rs.getString("description"),
+                rs.getBoolean("delivery"),
+                rs.getBoolean("booking"),
+                rs.getString("tipo_cucina"));
+    }
+
+    private Ristorante mapRistoranteCompatto(ResultSet rs) throws SQLException {
+        return new Ristorante(
+                rs.getInt("id"),
+                rs.getString("nome"),
+                rs.getInt("id_proprietario"),
+                rs.getString("location"),
+                rs.getString("address"),
+                rs.getDouble("latitudine"),
+                rs.getDouble("longitudine"),
+                rs.getString("price"),
+                rs.getBoolean("delivery"),
+                rs.getBoolean("booking"),
+                rs.getString("tipo_cucina"));
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\server\TheKnifeServiceFactoryImpl.java ===
+package theknife.server;
+
+import theknife.common.TheKnifeService;
+import theknife.common.TheKnifeServiceFactory;
+import java.rmi.RemoteException;
+import java.rmi.registry.LocateRegistry;
+import java.rmi.registry.Registry;
+import java.rmi.server.UnicastRemoteObject;
+
+public class TheKnifeServiceFactoryImpl extends UnicastRemoteObject implements TheKnifeServiceFactory {
+
+    public TheKnifeServiceFactoryImpl() throws RemoteException {
+        super();
+    }
+
+    @Override
+    public TheKnifeService getService() throws RemoteException {
+        try {
+            TheKnifeServiceImpl service = new TheKnifeServiceImpl();
+            return (TheKnifeService) UnicastRemoteObject.exportObject(service, 0);
+        } catch (Exception e) {
+            e.printStackTrace();
+            throw new RemoteException("Impossibile creare TheKnifeServiceImpl: " + e.getMessage(), e);
+        }
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\server\TheKnifeServiceImpl.java ===
+package theknife.server;
+
+import theknife.common.*;
+import theknife.server.GeoTheKnife;
+
+import java.io.IOException;
+import java.rmi.RemoteException;
+import java.rmi.registry.LocateRegistry;
+import java.rmi.registry.Registry;
+import java.rmi.server.UnicastRemoteObject;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+public class TheKnifeServiceImpl implements TheKnifeService {
+
+    private DBManager dbManager;
+    private UtenteDAO utenteDAO;
+    private RistoranteDAO ristoranteDAO;
+    private RecensioneDAO recensioneDAO;
+
+    // Coordinate del domicilio giÃ  calcolate: Nominatim si chiama una volta per
+    // utente, non a ogni ricerca
+    private final static Map<Integer, double[]> coordinateUtenti = new ConcurrentHashMap<>();
+
+    private double[] coordinateGuest;
+
+    private synchronized void setCoordinateGuest(double[] coord) {
+        this.coordinateGuest = coord;
+    }
+
+    private synchronized double[] getCoordinateGuest() {
+        return this.coordinateGuest;
+    }
+
+    public TheKnifeServiceImpl() {
+        this.dbManager = new DBManager();
+        this.utenteDAO = new UtenteDAO(dbManager);
+        this.ristoranteDAO = new RistoranteDAO(dbManager);
+        this.recensioneDAO = new RecensioneDAO(dbManager);
+    }
+
+    @Override
+    public Utente login(String username, String passwordCifrata) throws RemoteException {
+        setCoordinateGuest(null);
+        return utenteDAO.autentica(username, passwordCifrata);
+    }
+
+    @Override
+    public boolean registrazione(String nome, String cognome, String username, String passwordCifrata,
+            String luogoDomicilio, String ruolo) throws RemoteException {
+        try {
+            return utenteDAO.registra(nome, cognome, username, passwordCifrata, luogoDomicilio, ruolo);
+        } catch (Exception e) {
+            e.printStackTrace();
+            return false;
+        }
+    }
+
+    @Override
+    public List<Ristorante> cercaRistorante(String citta, String cucina, Integer fasciaPrezzo, Boolean delivery,
+            Boolean prenotazione, Integer stelleMin, Integer idUtente, Integer raggioKm, int pagina)
+            throws RemoteException {
+        try {
+            Double lat = null;
+            Double lon = null;
+
+            // La posizione serve solo senza cittÃ  scelta e per un utente registrato
+            // (l'ospite non ha domicilio)
+            if (citta == null || citta.isBlank()) {
+                double[] coord = (idUtente != null)
+                        ? coordinateDomicilio(idUtente)
+                        : getCoordinateGuest();
+                if (coord != null) {
+                    lat = coord[0];
+                    lon = coord[1];
+                }
+            }
+            return ristoranteDAO.cerca(citta, cucina, fasciaPrezzo, delivery, prenotazione, stelleMin,
+                    lat, lon, raggioKm, pagina);
+        } catch (Exception e) {
+            e.printStackTrace();
+            return List.of();
+        }
+    }
+
+    // null se l'utente non ha un domicilio o Nominatim non lo trova/non risponde:
+    // in quel caso la ricerca non applica il filtro di distanza
+    private double[] coordinateDomicilio(int idUtente) throws SQLException {
+        double[] coord = coordinateUtenti.get(idUtente);
+        if (coord == null) {
+            String indirizzo = utenteDAO.getIndirizzo(idUtente);
+            if (indirizzo == null || indirizzo.isBlank()) {
+                return null;
+            }
+            try {
+                float[] f = GeoTheKnife.getLatitudineLongitudine(indirizzo);
+                if (f != null) {
+                    coord = new double[] { f[0], f[1] };
+                    coordinateUtenti.put(idUtente, coord);
+                }
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
+        }
+        return coord;
+    }
+
+    @Override
+    public List<String> elencoCitta() throws RemoteException {
+        try {
+            return ristoranteDAO.elencoCitta();
+        } catch (Exception e) {
+            e.printStackTrace();
+            return List.of();
+        }
+    }
+
+    @Override
+    public Ristorante visualizzaRistorante(int idRistorante) throws RemoteException {
+        try {
+            return ristoranteDAO.findById(idRistorante);
+        } catch (Exception e) {
+            e.printStackTrace();
+            return null;
+        }
+    }
+
+    @Override
+    public List<Recensione> visualizzaRecensioni(int idRistorante) throws RemoteException {
+        try {
+            return recensioneDAO.findByRistorante(idRistorante);
+        } catch (Exception e) {
+            e.printStackTrace();
+            return List.of();
+        }
+    }
+
+    @Override
+    public boolean aggiungiPreferito(int idUtente, int idRistorante) throws RemoteException {
+        try {
+            return utenteDAO.aggiungiPreferito(idUtente, idRistorante);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @Override
+    public boolean rimuoviPreferito(int idUtente, int idRistorante) throws RemoteException {
+        try {
+            return utenteDAO.rimuoviPreferito(idUtente, idRistorante);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @Override
+    public List<Ristorante> visualizzaPreferiti(int idUtente) throws RemoteException {
+        try {
+            return utenteDAO.visualizzaPreferiti(idUtente);
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    @Override
+    public boolean aggiungiRecensione(int idUtente, int idRistorante, int stelle, String testo) throws RemoteException {
+        try {
+            return recensioneDAO.inserisci(idUtente, idRistorante, stelle, testo);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @Override
+    public boolean modificaRecensione(int idRecensione, int stelle, String testo) throws RemoteException {
+        try {
+            return recensioneDAO.modifica(idRecensione, stelle, testo);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @Override
+    public boolean eliminaRecensione(int idRecensione) throws RemoteException {
+        try {
+            return recensioneDAO.elimina(idRecensione);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @Override
+    public boolean aggiungiRistorante(Ristorante r) throws RemoteException {
+        try {
+            return ristoranteDAO.inserisci(r);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @Override
+    public boolean rispostaRecensione(int idRecensione, String risposta) throws RemoteException {
+        try {
+            return recensioneDAO.aggiungiRisposta(idRecensione, risposta);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @Override
+    public List<Ristorante> visualizzaRistorantiPropri(int idRistoratore) throws RemoteException {
+        try {
+            return ristoranteDAO.findByRistoratore(idRistoratore);
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    @Override
+    public boolean validaDomicilio(String domicilio) throws RemoteException {
+        try {
+            return GeoTheKnife.domicilioEsistente(domicilio);
+        } catch (IOException e) {
+            e.printStackTrace();
+            return false;
+        }
+    }
+
+    @Override
+    public boolean impostaPosizioneGuest(String indirizzo) throws RemoteException {
+        if (indirizzo == null || indirizzo.isBlank()) {
+            return false;
+        }
+        try {
+            float[] f = GeoTheKnife.getLatitudineLongitudine(indirizzo);
+            if (f == null) {
+                return false;
+            }
+            setCoordinateGuest(new double[] { f[0], f[1] });
+            return true;
+        } catch (IOException e) {
+            e.printStackTrace();
+            return false;
+        }
+    }
+
+    public static void main(String[] args) {
+        try {
+            TheKnifeServiceFactoryImpl factory = new TheKnifeServiceFactoryImpl();
+            Registry registry = LocateRegistry.createRegistry(1099);
+            registry.rebind("TheKnifeFactory", factory);
+            System.out.println("Server TheKnife avviato sulla porta 1099.");
+        } catch (Exception e) {
+            System.err.println("Errore nell'avvio del server RMI:");
+            e.printStackTrace();
+        }
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\java\theknife\server\UtenteDAO.java ===
+package theknife.server;
+
+import theknife.common.Ristorante;
+import theknife.common.Utente;
+import java.sql.*;
+import java.util.ArrayList;
+import java.util.List;
+
+public class UtenteDAO {
+
+    private DBManager dbManager;
+
+    public UtenteDAO(DBManager dbManager) {
+        this.dbManager = dbManager;
+    }
+
+    public Utente autentica(String username, String passwordCifrata) {
+        String query = "SELECT * FROM utenti WHERE username = ? AND password_hash = ?";
+        try (Connection conn = dbManager.getConnection();
+             PreparedStatement ps = conn.prepareStatement(query)) {
+            ps.setString(1, username);
+            ps.setString(2, passwordCifrata);
+            ResultSet rs = ps.executeQuery();
+            if (rs.next()) {
+                return new Utente(
+                        rs.getInt("id"),
+                        rs.getString("nome"),
+                        rs.getString("cognome"),
+                        rs.getString("username"),
+                        rs.getString("ruolo"));
+            }
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    public boolean registra(String nome, String cognome, String username,
+            String passwordCifrata, String luogoDomicilio, String ruolo) throws SQLException {
+        String query = """
+                INSERT INTO utenti (nome, cognome, username, password_hash, indirizzo_geolocalizzato, ruolo)
+                VALUES (?, ?, ?, ?, ?, ?::tipo_utente)
+                """;
+        try (Connection conn = dbManager.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(query)) {
+            pstmt.setString(1, nome);
+            pstmt.setString(2, cognome);
+            pstmt.setString(3, username);
+            pstmt.setString(4, passwordCifrata);
+            pstmt.setString(5, luogoDomicilio);
+            pstmt.setString(6, ruolo);
+            return pstmt.executeUpdate() > 0;
+        }
+    }
+
+    /**
+     * Indirizzo di domicilio scritto dall'utente alla registrazione (null se assente).
+     */
+    public String getIndirizzo(int idUtente) throws SQLException {
+        String query = "SELECT indirizzo_geolocalizzato FROM utenti WHERE id = ?";
+        try (Connection conn = dbManager.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(query)) {
+            pstmt.setInt(1, idUtente);
+            try (ResultSet rs = pstmt.executeQuery()) {
+                if (rs.next())
+                    return rs.getString(1);
+            }
+        }
+        return null;
+    }
+
+    public boolean aggiungiPreferito(int idUtente, int idRistorante) throws SQLException {
+        String query = "INSERT INTO preferiti (id_utente, id_ristorante) VALUES (?, ?)";
+        try (Connection conn = dbManager.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(query)) {
+            pstmt.setInt(1, idUtente);
+            pstmt.setInt(2, idRistorante);
+            return pstmt.executeUpdate() > 0;
+        }
+    }
+
+    public boolean rimuoviPreferito(int idUtente, int idRistorante) throws SQLException {
+        String query = "DELETE FROM preferiti WHERE id_utente = ? AND id_ristorante = ?";
+        try (Connection conn = dbManager.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(query)) {
+            pstmt.setInt(1, idUtente);
+            pstmt.setInt(2, idRistorante);
+            return pstmt.executeUpdate() > 0;
+        }
+    }
+
+    public List<Ristorante> visualizzaPreferiti(int idUtente) throws SQLException {
+        List<Ristorante> lista = new ArrayList<>();
+        String query = "SELECT r.*, l.location, l.address, l.latitudine, l.longitudine, "
+                + RistoranteDAO.CUCINE_AGG
+                + "FROM ristorantitheknife r "
+                + "JOIN preferiti p ON r.id = p.id_ristorante "
+                + "JOIN luoghi l ON r.id_luogo = l.id "
+                + "WHERE p.id_utente = ? "
+                + "ORDER BY r.id";
+        try (Connection conn = dbManager.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(query)) {
+            pstmt.setInt(1, idUtente);
+            try (ResultSet rs = pstmt.executeQuery()) {
+                while (rs.next()) {
+                    lista.add(new Ristorante(
+                            rs.getInt("id"),
+                            rs.getString("nome"),
+                            rs.getInt("id_proprietario"),
+                            rs.getString("location"),
+                            rs.getString("address"),
+                            rs.getDouble("latitudine"),
+                            rs.getDouble("longitudine"),
+                            rs.getString("price"),
+                            rs.getBoolean("delivery"),
+                            rs.getBoolean("booking"),
+                            rs.getString("tipo_cucina")));
+                }
+            }
+        }
+        return lista;
+    }
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\resources\theknife\client\address.css ===
+/* Sfondo scuro coerente con MainView */
+.root {
+    -fx-background-color: #121212;
+}
+
+/* Titolo principale grande */
+#titoloLabel {
+    -fx-text-fill: #4da046;
+    -fx-font-size: 28px;
+    -fx-font-weight: bold;
+}
+
+/* Sottotitolo descrittivo */
+#sottotitoloLabel {
+    -fx-text-fill: #9e9e9e;
+    -fx-font-size: 13px;
+    -fx-font-weight: normal;
+}
+
+/* Label standard */
+.label {
+    -fx-text-fill: #4da046;
+    -fx-font-weight: bold;
+}
+
+/* Campo indirizzo */
+.text-input, .text-field {
+    -fx-background-color: #1e1e1e;
+    -fx-text-fill: white;
+    -fx-prompt-text-fill: #666666;
+    -fx-border-color: #333333;
+    -fx-border-radius: 5;
+    -fx-background-radius: 5;
+}
+
+.text-field:focused, .text-input:focused {
+    -fx-border-color: #74c34a;
+    -fx-background-color: #1e1e1e;
+}
+
+/* Label errore */
+.error-label {
+    -fx-text-fill: #e53935;
+    -fx-font-size: 12px;
+    -fx-font-weight: normal;
+}
+
+/* Bottone Continua (stesso stile di btnAccedi) */
+#btnConferma {
+    -fx-background-color: #23a952;
+    -fx-text-fill: #121212;
+    -fx-font-weight: bold;
+    -fx-background-radius: 5;
+    -fx-padding: 10;
+    -fx-pref-width: 160px;
+}
+
+#btnConferma:hover {
+    -fx-background-color: #23a955;
+    -fx-cursor: hand;
+}
+
+/* Bottone Indietro (stesso stile di btnAccediGuest) */
+#btnIndietro {
+    -fx-text-fill: #23a952;
+    -fx-background-color: rgba(255, 255, 255, 0.05);
+    -fx-border-color: #23a952;
+    -fx-border-radius: 5;
+    -fx-background-radius: 5;
+    -fx-padding: 10;
+    -fx-pref-width: 160px;
+}
+
+#btnIndietro:hover {
+    -fx-background-color: #23a955;
+    -fx-text-fill: white;
+    -fx-cursor: hand;
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\resources\theknife\client\AddressView.fxml ===
+<?xml version="1.0" encoding="UTF-8"?>
+
+<?import javafx.geometry.Insets?>
+<?import javafx.scene.control.Button?>
+<?import javafx.scene.control.Label?>
+<?import javafx.scene.control.TextField?>
+<?import javafx.scene.image.Image?>
+<?import javafx.scene.image.ImageView?>
+<?import javafx.scene.layout.AnchorPane?>
+<?import javafx.scene.layout.VBox?>
+
+<AnchorPane maxHeight="-Infinity" maxWidth="-Infinity" minHeight="-Infinity" minWidth="-Infinity" prefHeight="400.0" prefWidth="600.0" stylesheets="@address.css" xmlns="http://javafx.com/javafx/26" xmlns:fx="http://javafx.com/fxml/1" fx:controller="theknife.client.AddressController">
+   <children>
+      <VBox alignment="CENTER" AnchorPane.bottomAnchor="0.0" AnchorPane.leftAnchor="0.0" AnchorPane.rightAnchor="0.0" AnchorPane.topAnchor="0.0">
+         <children>
+            <VBox alignment="CENTER" maxWidth="420.0" spacing="16.0">
+               <padding>
+                  <Insets bottom="24.0" left="24.0" right="24.0" top="24.0" />
+               </padding>
+               <children>
+                  <ImageView fitHeight="90.0" fitWidth="130.0" pickOnBounds="true" preserveRatio="true">
+                     <image>
+                        <Image url="@The_Knife_logo.png" />
+                     </image>
+                  </ImageView>
+
+                  <VBox alignment="CENTER" spacing="4.0">
+                     <children>
+                        <Label id="titoloLabel" fx:id="titoloLabel" text="Inserisci il tuo Indirizzo" />
+                        <Label id="sottotitoloLabel" fx:id="sottotitoloLabel" text="Lo useremo per mostrarti i ristoranti piÃ¹ vicini a te" />
+                     </children>
+                  </VBox>
+
+                  <TextField fx:id="addressField" promptText="Es. Via Roma 10, Milano..." />
+
+                  <Label fx:id="errorLabel" alignment="CENTER_LEFT" managed="false" maxWidth="Infinity" styleClass="error-label" text="" visible="false" />
+
+                  <VBox alignment="CENTER" spacing="10.0">
+                     <children>
+                        <Button id="btnConferma" fx:id="btnConferma" mnemonicParsing="false" onAction="#handleConferma" text="Conferma" />
+                        <Button id="btnIndietro" fx:id="btnIndietro" mnemonicParsing="false" onAction="#handleIndietro" text="Torna Indietro" />
+                     </children>
+                  </VBox>
+               </children>
+            </VBox>
+         </children>
+      </VBox>
+   </children>
+</AnchorPane>
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\resources\theknife\client\home.css ===
+/* â”€â”€ ROOT â”€â”€ */
+.root {
+    -fx-background-color: #121212;
+    -fx-font-family: "System";
+}
+
+/* ============================================
+   TOPBAR
+   ============================================ */
+#topbar {
+    -fx-background-color: #1a1a1a;
+    -fx-border-color: #2a2a2a;
+    -fx-border-width: 0 0 1 0;
+    -fx-padding: 0 20 0 20;
+    -fx-spacing: 9;
+    -fx-alignment: CENTER_LEFT;
+}
+
+#topbar .label {
+    -fx-text-fill: #cccccc;
+    -fx-font-size: 13px;
+}
+
+#logoLabel {
+    -fx-text-fill: #ffffff;
+    -fx-font-weight: bold;
+    -fx-font-size: 15px;
+}
+
+#benvenutoLabel {
+    -fx-text-fill: #ffffff;
+    -fx-font-weight: bold;
+    -fx-font-size: 13px;
+}
+
+#topbar #inizialeLabel {
+    -fx-text-fill: #22c55e;
+    -fx-font-weight: bold;
+    -fx-font-size: 13px;
+}
+
+/* ============================================
+   SIDEBAR
+   ============================================ */
+#sidebar {
+    -fx-background-color: #1a1a1a;
+    -fx-border-color: #2a2a2a;
+    -fx-border-width: 0 1 0 0;
+    -fx-pref-width: 150px;
+}
+
+#sidebar .label {
+    -fx-text-fill: #9ca3af;
+    -fx-font-weight: normal;
+}
+
+#filtriLabel {
+    -fx-text-fill: #555555 !important;
+    -fx-font-size: 10px;
+    -fx-font-weight: bold;
+    -fx-padding: 10 14 5 14;
+}
+
+.separator *.line {
+    -fx-border-color: #2a2a2a;
+    -fx-border-width: 1 0 0 0;
+}
+
+/* â”€â”€ SCROLLPANE SIDEBAR â”€â”€ */
+#sidebarScroll {
+    -fx-background-color: transparent;
+    -fx-background: #1a1a1a;
+    -fx-border-color: transparent;
+}
+
+#sidebarScroll .viewport {
+    -fx-background-color: transparent;
+}
+
+#sidebarScroll .scroll-bar {
+    -fx-background-color: #1a1a1a;
+}
+
+#sidebarScroll .scroll-bar .thumb {
+    -fx-background-color: #2a2a2a;
+    -fx-background-radius: 2px;
+}
+
+/* â”€â”€ ACCORDION & TITLED PANE â”€â”€ */
+.accordion {
+    -fx-background-color: #1a1a1a;
+}
+
+.titled-pane {
+    -fx-text-fill: #9ca3af;
+    -fx-font-size: 12px;
+    -fx-animated: false;
+}
+
+/* SpecificitÃ  alta per sovrascrivere Modena */
+.accordion > .titled-pane > .title {
+    -fx-background-color: #1a1a1a;
+    -fx-padding: 7 14 7 14;
+    -fx-border-color: #2a2a2a;
+    -fx-border-width: 0 0 1 0;
+    -fx-background-insets: 0;
+    -fx-background-radius: 0;
+}
+
+.accordion > .titled-pane > .title:hover {
+    -fx-background-color: #222222;
+}
+
+/* Fix per il testo interno al titolo */
+.accordion > .titled-pane > .title > .text {
+    -fx-fill: #9ca3af;
+}
+
+.accordion > .titled-pane > .title:hover > .text {
+    -fx-fill: #e5e7eb;
+}
+
+.accordion > .titled-pane > .title > .arrow-button > .arrow {
+    -fx-background-color: #9ca3af;
+}
+
+.accordion > .titled-pane > .content {
+    -fx-background-color: #161616;
+    -fx-padding: 6 10 8 14;
+    -fx-border-color: #2a2a2a;
+    -fx-border-width: 0 0 1 0;
+}
+
+/* â”€â”€ LISTVIEW â”€â”€ */
+.list-view {
+    -fx-background-color: #1e1e1e;
+    -fx-border-color: #2a2a2a;
+    -fx-border-radius: 4px;
+    -fx-background-radius: 4px;
+}
+
+.list-view .list-cell {
+    -fx-background-color: transparent;
+    -fx-text-fill: #9ca3af;
+    -fx-font-size: 12px;
+    -fx-padding: 4 8 4 8;
+}
+
+.list-view .list-cell:hover {
+    -fx-background-color: #1a2e1a;
+    -fx-text-fill: #4da046;
+}
+
+.list-view .list-cell:selected {
+    -fx-background-color: #1a3a1a;
+    -fx-text-fill: #23a952;
+    -fx-font-weight: bold;
+}
+
+/* â”€â”€ COMBOBOX (Bianca con bordi rotondi) â”€â”€ */
+.combo-box {
+    -fx-background-color: #1e1e1e;
+    -fx-border-color: #2a2a2a;
+    -fx-border-radius: 4px;
+    -fx-background-radius: 4px;
+    -fx-min-height: 30px;
+    -fx-pref-height: 30px;
+    -fx-max-height: 30px;
+    -fx-padding: 0;
+}
+
+.combo-box:hover {
+    -fx-border-color: #23a952;
+}
+
+.combo-box:focused {
+    -fx-border-color: #23a952;
+    -fx-border-width: 1.5px;
+}
+
+/* Casella di testo interna (testo chiaro su sfondo scuro, come lo spinner) */
+.combo-box .text-field {
+    -fx-background-color: #1e1e1e;
+    -fx-background-insets: 0;
+    -fx-background-radius: 4px;
+    -fx-text-fill: #e5e7eb;
+    -fx-prompt-text-fill: #6b7280;
+    -fx-font-size: 12px;
+    -fx-border-color: transparent;
+    -fx-padding: 4 8 4 8;
+}
+
+.combo-box .text-field:focused {
+    -fx-background-color: #1e1e1e;
+}
+
+/* Pulsante della freccetta a destra */
+.combo-box .arrow-button {
+    -fx-background-color: #2a2a2a;
+}
+
+.combo-box .arrow-button:hover {
+    -fx-background-color: #23a952;
+}
+
+.combo-box .arrow {
+    -fx-background-color: #9ca3af;
+}
+
+/* Menu a tendina (Popup) dei risultati, coerente con lo stile scuro */
+.combo-box-popup .list-view {
+    -fx-background-color: #1e1e1e;
+    -fx-border-color: #2a2a2a;
+    -fx-border-radius: 4px;
+    -fx-background-radius: 4px;
+}
+
+.combo-box-popup .list-view .list-cell {
+    -fx-background-color: transparent;
+    -fx-text-fill: #9ca3af;
+    -fx-font-size: 12px;
+    -fx-padding: 6 10 6 10;
+}
+
+.combo-box-popup .list-view .list-cell:hover {
+    -fx-background-color: #1a2e1a;
+    -fx-text-fill: #4da046;
+}
+
+.combo-box-popup .list-view .list-cell:selected {
+    -fx-background-color: #1a3a1a;
+    -fx-text-fill: #23a952;
+    -fx-font-weight: bold;
+}
+/* â”€â”€ CHECKBOX â”€â”€ */
+.check-box {
+    -fx-text-fill: #9ca3af;
+    -fx-font-size: 12px;
+    -fx-padding: 4 0 4 0;
+}
+
+.check-box:hover {
+    -fx-text-fill: #e5e7eb;
+}
+
+.check-box .box {
+    -fx-background-color: #1e1e1e;
+    -fx-border-color: #2a2a2a;
+    -fx-border-radius: 3px;
+    -fx-background-radius: 3px;
+}
+
+.check-box:selected .box {
+    -fx-background-color: #23a952;
+    -fx-border-color: #23a952;
+}
+
+.check-box:selected .mark {
+    -fx-background-color: #121212;
+}
+
+/* â”€â”€ SPINNER â”€â”€ */
+.spinner {
+    -fx-background-color: #1e1e1e;
+    -fx-border-color: #2a2a2a;
+    -fx-border-radius: 4px;
+    -fx-background-radius: 4px;
+}
+
+.spinner .text-field {
+    -fx-background-color: #1e1e1e;
+    -fx-text-fill: #e5e7eb;
+    -fx-font-size: 12px;
+    -fx-border-color: transparent;
+}
+
+.spinner .increment-arrow-button,
+.spinner .decrement-arrow-button {
+    -fx-background-color: #2a2a2a;
+}
+
+.spinner .increment-arrow-button:hover,
+.spinner .decrement-arrow-button:hover {
+    -fx-background-color: #23a952;
+}
+
+.spinner .increment-arrow,
+.spinner .decrement-arrow {
+    -fx-background-color: #9ca3af;
+}
+
+/* â”€â”€ RAGGIO â”€â”€ */
+#raggioBox {
+    -fx-padding: 10 14 6 14;
+}
+
+#raggioLabel {
+    -fx-text-fill: #6b7280 !important;
+    -fx-font-size: 11px;
+    -fx-font-weight: normal;
+}
+
+#raggioValore {
+    -fx-text-fill: #23a952 !important;
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+}
+
+/* â”€â”€ SLIDER â”€â”€ */
+.slider .track {
+    -fx-background-color: #a4a4a4;
+    -fx-pref-height: 4px;
+    -fx-max-height: 4px;
+    -fx-background-radius: 2px;
+    -fx-background-insets: 0;
+    -fx-padding: 0;
+}
+
+.slider .thumb {
+    -fx-background-color: #404040;
+    -fx-border-color: #23a952;
+    -fx-border-width: 2px;
+    -fx-border-radius: 50%;
+    -fx-background-radius: 50%;
+    -fx-pref-width: 14px;
+    -fx-pref-height: 14px;
+}
+
+.slider .thumb:hover {
+    -fx-background-color: #1a3a1a;
+}
+
+/* â”€â”€ LOGOUT â”€â”€ */
+#btnLogout {
+    -fx-background-color: transparent;
+    -fx-text-fill: #f87171;
+    -fx-font-size: 12px;
+    -fx-border-color: transparent;
+    -fx-padding: 8 14 8 14;
+    -fx-cursor: hand;
+    -fx-alignment: CENTER_LEFT;
+    -fx-pref-width: 150px;
+    -fx-font-weight: bold;
+}
+
+#btnLogout:hover {
+    -fx-background-color: #2a1a1a;
+    -fx-text-fill: #fca5a5;
+}
+
+/* ============================================
+   CENTER
+   ============================================ */
+#centerPane {
+    -fx-background-color: #121212;
+    -fx-padding: 18 20 0 20;
+    -fx-spacing: 12;
+}
+
+#titoloRistoranti {
+    -fx-text-fill: #f0fdf4;
+    -fx-font-size: 20px;
+    -fx-font-weight: bold;
+}
+
+#sottotitoloRistoranti {
+    -fx-text-fill: #555555;
+    -fx-font-size: 11px;
+    -fx-font-weight: normal;
+}
+
+#labelRisultati {
+    -fx-text-fill: #23a952;
+    -fx-font-size: 11px;
+    -fx-background-color: #0d1f0f;
+    -fx-border-color: #23a952;
+    -fx-border-width: 1px;
+    -fx-border-radius: 20px;
+    -fx-background-radius: 20px;
+    -fx-padding: 2 8 2 8;
+    -fx-font-weight: bold;
+}
+
+/* â”€â”€ GRID SCROLLPANE â”€â”€ */
+#gridScroll {
+    -fx-background-color: transparent;
+    -fx-background: transparent;
+    -fx-border-color: transparent;
+}
+
+#gridScroll .viewport {
+    -fx-background-color: transparent;
+}
+
+/* â”€â”€ FOOTER â”€â”€ */
+#footerBox {
+    -fx-padding: 8 0 10 0;
+    -fx-spacing: 8;
+    -fx-alignment: CENTER_LEFT;
+    -fx-border-color: #2a2a2a;
+    -fx-border-width: 1 0 0 0;
+}
+
+#btnPrev, #btnNext {
+    -fx-background-color: #1e1e1e;
+    -fx-text-fill: #9ca3af;
+    -fx-border-color: #333333;
+    -fx-border-width: 1px;
+    -fx-border-radius: 5px;
+    -fx-background-radius: 5px;
+    -fx-pref-width: 28px;
+    -fx-pref-height: 28px;
+    -fx-cursor: hand;
+    -fx-font-weight: bold;
+    -fx-padding: 0;
+    -fx-alignment: center;
+}
+
+#btnPrev:hover, #btnNext:hover {
+    -fx-border-color: #23a952;
+    -fx-text-fill: #23a952;
+}
+
+#labelPagina {
+    -fx-text-fill: #555555;
+    -fx-font-size: 12px;
+    -fx-font-weight: normal;
+}
+
+#btnAvviaRicerca {
+    -fx-background-color: #23a952;
+    -fx-text-fill: #121212;
+    -fx-font-weight: bold;
+    -fx-font-size: 12px;
+    -fx-border-radius: 5px;
+    -fx-background-radius: 5px;
+    -fx-padding: 7 14 7 14;
+    -fx-cursor: hand;
+}
+
+#btnAvviaRicerca:hover {
+    -fx-background-color: #23a952;
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\resources\theknife\client\HomeView.fxml ===
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!--
+  Copyright (c) 2015, 2019, Gluon and/or its affiliates.
+  All rights reserved. Use is subject to license terms.
+
+  This file is available and licensed under the following license:
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions
+  sre met:
+
+  - Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+  - Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the distribution.
+  - Neither the name of Oracle Corporation nor the names of its
+    contributors may be used to endorse or promote products derived
+    from this software without specific prior written permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+  A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+  OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+  SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+  LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+  DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+  THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+  OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+-->
+
+<?import javafx.geometry.Insets?>
+<?import javafx.scene.control.Accordion?>
+<?import javafx.scene.control.Button?>
+<?import javafx.scene.control.CheckBox?>
+<?import javafx.scene.control.ComboBox?>
+<?import javafx.scene.control.Label?>
+<?import javafx.scene.control.ScrollPane?>
+<?import javafx.scene.control.Separator?>
+<?import javafx.scene.control.Slider?>
+<?import javafx.scene.control.Spinner?>
+<?import javafx.scene.control.TitledPane?>
+<?import javafx.scene.image.Image?>
+<?import javafx.scene.image.ImageView?>
+<?import javafx.scene.layout.BorderPane?>
+<?import javafx.scene.layout.ColumnConstraints?>
+<?import javafx.scene.layout.GridPane?>
+<?import javafx.scene.layout.HBox?>
+<?import javafx.scene.layout.Region?>
+<?import javafx.scene.layout.StackPane?>
+<?import javafx.scene.layout.VBox?>
+<?import javafx.scene.shape.Circle?>
+
+<BorderPane fx:controller="theknife.client.HomeController" prefHeight="600.0" prefWidth="800.0" stylesheets="@home.css" xmlns="http://javafx.com/javafx/21" xmlns:fx="http://javafx.com/fxml/1">
+   <!-- TOPBAR -->
+   <top>
+      <HBox fx:id="topbar" alignment="CENTER_LEFT" prefHeight="52.0" spacing="9.0" BorderPane.alignment="CENTER_LEFT">
+         <children>
+            <ImageView fitHeight="40.0" fitWidth="120.0" pickOnBounds="true" preserveRatio="true">
+               <image>
+                  <Image url="@The_Knife_logo.png" />
+               </image>
+            </ImageView>
+            <Label fx:id="logoLabel" text="The Knife" />
+            <Region HBox.hgrow="ALWAYS" />
+            <HBox alignment="CENTER_LEFT" spacing="8.0">
+               <children>
+                  <HBox alignment="CENTER_LEFT" spacing="3.0">
+                     <children>
+                        <Label text="Benvenuto," />
+                        <Label fx:id="benvenutoLabel" text="Utente" />
+                     </children>
+                  </HBox>
+                  <StackPane>
+                     <Circle fill="#166534" radius="18.0" stroke="#22c55e" strokeType="INSIDE" strokeWidth="1.5" />
+                     <Label fx:id="inizialeLabel" style="-fx-font-weight: bold;" text="U" />
+                  </StackPane>
+               </children>
+            </HBox>
+         </children>
+         <padding>
+            <Insets left="20.0" right="20.0" />
+         </padding>
+      </HBox>
+   </top>
+   <!-- SIDEBAR -->
+   <left>
+      <VBox fx:id="sidebar" prefHeight="600.0" prefWidth="180.0" BorderPane.alignment="CENTER">
+         <children>
+            <!-- Filtri scrollabili -->
+            <ScrollPane fx:id="sidebarScroll" fitToWidth="true" VBox.vgrow="ALWAYS">
+               <content>
+                  <VBox>
+                     <children>
+                        <Label fx:id="filtriLabel" text="FILTRI">
+                           <padding>
+                              <Insets bottom="5.0" left="14.0" top="10.0" />
+                           </padding>
+                        </Label>
+                        <Separator />
+                        <Accordion>
+                           <panes>
+                              <!-- Cucina -->
+                              <TitledPane animated="false" text="Cucina">
+                                 <content>
+                                    <ComboBox fx:id="comboCucina" editable="true" maxWidth="Infinity" minHeight="28.0" prefHeight="28.0" promptText="Cerca cucina..." />
+                                 </content>
+                              </TitledPane>
+                              <!-- LocalitÃ  -->
+                              <TitledPane animated="false" text="LocalitÃ ">
+                                 <content>
+                                    <ComboBox fx:id="comboCitta" editable="true" maxWidth="Infinity" minHeight="28.0" prefHeight="28.0" promptText="Cerca cittÃ ..." />
+                                 </content>
+                              </TitledPane>
+                              <!-- Prezzo -->
+                              <TitledPane animated="false" text="Prezzo">
+                                 <content>
+                                    <ComboBox fx:id="comboPrezzo" maxWidth="Infinity" minHeight="28.0" prefHeight="28.0" />
+                                 </content>
+                              </TitledPane>
+                              <!-- Valutazione -->
+                              <TitledPane animated="false" text="Valutazione">
+                                 <content>
+                                    <HBox alignment="CENTER_LEFT" spacing="8.0">
+                                       <children>
+                                          <Label text="Stelle:" />
+                                          <Spinner fx:id="spinnerValutazione" editable="false" prefWidth="70.0" />
+                                       </children>
+                                       <padding>
+                                          <Insets bottom="4.0" top="4.0" />
+                                       </padding>
+                                    </HBox>
+                                 </content>
+                              </TitledPane>
+                              <!-- Servizi -->
+                              <TitledPane animated="false" text="Servizi">
+                                 <content>
+                                    <VBox spacing="4.0">
+                                       <children>
+                                          <CheckBox fx:id="checkDelivery" mnemonicParsing="false" text="Delivery" />
+                                          <CheckBox fx:id="checkPrenotazione" mnemonicParsing="false" text="Prenotazione" />
+                                       </children>
+                                       <padding>
+                                          <Insets bottom="4.0" top="4.0" />
+                                       </padding>
+                                    </VBox>
+                                 </content>
+                              </TitledPane>
+                           </panes>
+                        </Accordion>
+                     </children>
+                  </VBox>
+               </content>
+            </ScrollPane>
+            <!-- Separatore raggio -->
+            <Separator opacity="0.9" />
+            <!-- Raggio di ricerca -->
+            <VBox fx:id="raggioBox" spacing="6.0">
+               <children>
+                  <HBox alignment="CENTER_LEFT">
+                     <children>
+                        <Label fx:id="raggioLabel" text="Raggio di ricerca: " HBox.hgrow="ALWAYS" />
+                        <Label fx:id="raggioValore" text="30 km" />
+                     </children>
+                  </HBox>
+                  <Slider fx:id="sliderRaggio" blockIncrement="5.0" max="150.0" min="5.0" value="30.0" />
+               </children>
+               <padding>
+                  <Insets bottom="8.0" left="14.0" right="14.0" top="10.0" />
+               </padding>
+            </VBox>
+            <Separator opacity="0.9" />
+            <!-- Logout -->
+            <Button fx:id="btnLogout" mnemonicParsing="false" onAction="#handleLogout" text="Logout / Esci â†©" />
+         </children>
+      </VBox>
+   </left>
+   <!-- CENTER -->
+   <center>
+      <VBox fx:id="centerPane" BorderPane.alignment="CENTER">
+         <children>
+            <!-- Header -->
+            <HBox alignment="CENTER_LEFT" spacing="8.0">
+               <children>
+                  <VBox>
+                     <children>
+                        <Label fx:id="titoloRistoranti" text="Ristoranti Vicini" />
+                        <Label fx:id="sottotitoloRistoranti" text="Seleziona i filtri per effettuare la ricerca" />
+                     </children>
+                  </VBox>
+                  <Region HBox.hgrow="ALWAYS" />
+                  <Label fx:id="labelRisultati" text="N/A Risultati" />
+               </children>
+               <padding>
+                  <Insets bottom="12.0" />
+               </padding>
+            </HBox>
+            <!-- Griglia ristoranti -->
+            <ScrollPane fx:id="gridScroll" fitToWidth="true" VBox.vgrow="ALWAYS">
+               <content>
+                  <GridPane fx:id="gridPane" hgap="10.0" vgap="10.0">
+                     <columnConstraints>
+                        <ColumnConstraints hgrow="SOMETIMES" minWidth="10.0" prefWidth="100.0" />
+                        <ColumnConstraints hgrow="SOMETIMES" minWidth="10.0" prefWidth="100.0" />
+                        <ColumnConstraints hgrow="SOMETIMES" minWidth="10.0" prefWidth="100.0" />
+                     </columnConstraints>
+                  </GridPane>
+               </content>
+            </ScrollPane>
+            <!-- Footer paginazione -->
+            <HBox fx:id="footerBox" alignment="CENTER_LEFT" spacing="8.0">
+               <children>
+                  <Button fx:id="btnPrev" mnemonicParsing="false" onAction="#handlePrev" text="&lt;" />
+                  <Label fx:id="labelPagina" text="Pagina: N/A" />
+                  <Button fx:id="btnNext" mnemonicParsing="false" onAction="#handleNext" text="&gt;" />
+                  <Region HBox.hgrow="ALWAYS" />
+                  <Button id="btnAvviaRicerca" mnemonicParsing="false" onAction="#handleCerca" text="Avvia Ricerca" />
+               </children>
+               <padding>
+                  <Insets bottom="10.0" top="8.0" />
+               </padding>
+            </HBox>
+         </children>
+         <padding>
+            <Insets left="20.0" right="20.0" top="18.0" />
+         </padding>
+      </VBox>
+   </center>
+</BorderPane>
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\resources\theknife\client\main.css ===
+/* Sfondo scuro per tutta l'applicazione */
+.root {
+    -fx-background-color: #121212;
+}
+
+/* Stile delle Label (Testi) */
+.label {
+    -fx-text-fill: #4da046 !important;
+     -fx-font-size: 28px;
+    -fx-font-weight: bold;
+}
+
+/* Stile dei Text Fields e Password Fields */
+.text-input, .text-field {
+    -fx-background-color: #1e1e1e !important;
+    -fx-text-fill: white !important;
+    -fx-border-color: #333333 !important;
+    -fx-border-radius: 5 !important;
+    -fx-background-radius: 5 !important;
+}
+
+/* Click / Focus dei Text Fields */
+.text-field:focused, .text-input:focused {
+    -fx-border-color: #74c34a !important;
+    -fx-background-color: #1e1e1e !important;
+}
+
+/* Colore del testo suggerito (placeholder) */
+.text-field, .text-input {
+    -fx-prompt-text-fill: #666666 !important;
+}
+
+/* --- LABEL ERRORE --- */
+.error-label {
+    -fx-text-fill: #e53935 !important;
+    -fx-font-size: 12px;
+    -fx-font-weight: normal !important; /* sovrascrive .label che mette bold */
+}
+
+/* --- BOTTONE ACCEDI --- */
+#btnAccedi {
+    -fx-background-color: #23a952 !important;
+    -fx-text-fill: #121212 !important;
+    -fx-font-weight: bold !important;
+    -fx-background-radius: 5 !important;
+    -fx-padding: 10 !important;
+    
+    /* Larghezza fissa identica per entrambi */
+    -fx-pref-width: 160px !important; 
+}
+
+#btnAccedi:hover {
+    -fx-background-color: #23a955 !important;
+    -fx-cursor: hand !important;
+}
+
+/* --- BOTTONE GUEST --- */
+#btnAccediGuest {
+    -fx-text-fill: #23a952 !important; 
+    -fx-background-color: rgba(255, 255, 255, 0.05) !important; 
+    -fx-border-color: #23a952 !important; 
+    -fx-border-radius: 5 !important;
+    -fx-background-radius: 5 !important;
+    -fx-padding: 10 !important; 
+    
+    /* Stessa identica larghezza per farli simmetrici e non far tagliare il testo */
+    -fx-pref-width: 160px !important; 
+}
+    
+#btnAccediGuest:hover {
+    -fx-background-color: #23a955 !important; 
+    -fx-text-fill: white !important; 
+    -fx-cursor: hand !important;
+}
+
+/* stile al link specifico usando l'ID (#) */
+#linkRegistrati {
+    -fx-underline: true !important; /* Forza la sottolineatura */
+    -fx-font-weight: bold;
+}
+
+#linkRegistrati:hover{
+    -fx-fill: #74c34a !important; 
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\resources\theknife\client\MainView.fxml ===
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!--
+  Copyright (c) 2015, 2019, Gluon and/or its affiliates.
+  All rights reserved. Use is subject to license terms.
+
+  This file is available and licensed under the following license:
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions
+  are met:
+
+  - Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+  - Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the distribution.
+  - Neither the name of Oracle Corporation nor the names of its
+    contributors may be used to endorse or promote products derived
+    from this software without specific prior written permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+  A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+  OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+  SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+  LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+  DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+  THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+  OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+-->
+
+<?import javafx.geometry.Insets?>
+<?import javafx.scene.Cursor?>
+<?import javafx.scene.control.Button?>
+<?import javafx.scene.control.Label?>
+<?import javafx.scene.control.PasswordField?>
+<?import javafx.scene.control.TextField?>
+<?import javafx.scene.image.Image?>
+<?import javafx.scene.image.ImageView?>
+<?import javafx.scene.layout.AnchorPane?>
+<?import javafx.scene.layout.VBox?>
+<?import javafx.scene.text.Font?>
+<?import javafx.scene.text.Text?>
+<?import javafx.scene.text.TextFlow?>
+
+<AnchorPane maxHeight="-Infinity" maxWidth="-Infinity" minHeight="-Infinity" minWidth="-Infinity" prefHeight="480.0" prefWidth="600.0" stylesheets="@main.css" xmlns="http://javafx.com/javafx/26" xmlns:fx="http://javafx.com/fxml/1" fx:controller="theknife.client.MainController">
+   <children>
+      <VBox alignment="CENTER" AnchorPane.bottomAnchor="0.0" AnchorPane.leftAnchor="0.0" AnchorPane.rightAnchor="0.0" AnchorPane.topAnchor="0.0">
+         <children>
+            <VBox alignment="CENTER" maxWidth="400.0" prefWidth="200.0" style="-fx-spacing: 18;">
+               <children>
+                  <ImageView fitHeight="150.0" fitWidth="200.0" pickOnBounds="true" preserveRatio="true">
+                     <image>
+                        <Image url="@The_Knife_logo.png" />
+                     </image>
+                  </ImageView>
+                  <Label text="Benvenuto su The Knife">
+                     <font>
+                        <Font name="System Bold" size="18.0" />
+                     </font>
+                  </Label>
+                  <TextField fx:id="usernameField" promptText="Username..." />
+                  <PasswordField fx:id="passwordField" promptText="Password..." />
+                  <Button id="btnAccedi" fx:id="btnAccedi" mnemonicParsing="false" onAction="#handleLogin" text="Accedi" />
+                  <Button id="btnAccediGuest" mnemonicParsing="false" onAction="#handleGuest" text="Entra come Guest" />
+                  <TextFlow textAlignment="CENTER">
+                  <VBox.margin>
+                     <Insets bottom="12.0" />
+                  </VBox.margin>
+                     <children>
+                        <Text fill="#4da046" text="Non hai un account? " />
+                        <Text id="linkRegistrati" fill="#4da046" onMouseClicked="#handleRegistrati" text="Registrati Qui">
+                           <cursor>
+                              <Cursor fx:constant="HAND" />
+                           </cursor>
+                        </Text>
+                     </children>
+               </TextFlow>
+               </children>
+            </VBox>
+         </children>
+      </VBox>
+   </children>
+</AnchorPane>
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\resources\theknife\client\RegisterView.fxml ===
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!--
+  Copyright (c) 2015, 2019, Gluon and/or its affiliates.
+  All rights reserved. Use is subject to license terms.
+
+  This file is available and licensed under the following license:
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions
+  are met:
+
+  - Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+  - Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the distribution.
+  - Neither the name of Oracle Corporation nor the names of its
+    contributors may be used to endorse or promote products derived
+    from this software without specific prior written permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+  A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+  OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+  SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+  LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+  DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+  THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+  OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+-->
+
+
+<?import javafx.geometry.Insets?>
+<?import javafx.scene.Cursor?>
+<?import javafx.scene.control.Button?>
+<?import javafx.scene.control.ComboBox?>
+<?import javafx.scene.control.DatePicker?>
+<?import javafx.scene.control.Label?>
+<?import javafx.scene.control.PasswordField?>
+<?import javafx.scene.control.RadioButton?>
+<?import javafx.scene.control.TextField?>
+<?import javafx.scene.control.ToggleGroup?>    
+<?import javafx.scene.image.Image?>
+<?import javafx.scene.image.ImageView?>
+<?import javafx.scene.layout.AnchorPane?>
+<?import javafx.scene.layout.HBox?>             
+<?import javafx.scene.layout.VBox?>
+<?import javafx.scene.text.Font?>
+<?import javafx.scene.text.Text?>
+<?import javafx.scene.text.TextFlow?>
+
+<AnchorPane fx:controller="theknife.client.RegisterController" maxHeight="-Infinity" maxWidth="-Infinity" minHeight="-Infinity" minWidth="-Infinity" prefHeight="620.0" prefWidth="600.0" stylesheets="@main.css" xmlns="http://javafx.com/javafx/26" xmlns:fx="http://javafx.com/fxml/1">
+    <children>
+        <VBox alignment="CENTER"
+              AnchorPane.bottomAnchor="0.0" AnchorPane.leftAnchor="0.0"
+              AnchorPane.rightAnchor="0.0" AnchorPane.topAnchor="0.0">
+            <children>
+                <VBox alignment="CENTER" maxWidth="400.0" prefWidth="200.0" style="-fx-spacing: 14;">
+                    <children>
+                        <ImageView fitHeight="100.0" fitWidth="140.0" pickOnBounds="true" preserveRatio="true">
+                            <VBox.margin><Insets top="16.0" /></VBox.margin>
+                            <image><Image url="@The_Knife_logo.png" /></image>
+                        </ImageView>
+                        <Label text="Crea il tuo account">
+                            <font><Font name="System Bold" size="18.0" /></font>
+                        </Label>
+                        <TextField fx:id="nomeField" promptText="Nome..." />
+                        <TextField fx:id="cognomeField" promptText="Cognome..." />
+                        <TextField fx:id="usernameField" promptText="Username..." />
+                        <PasswordField fx:id="passwordField" promptText="Password..." />
+                        <TextField fx:id="domicilioField" promptText="Luogo di domicilio..." />
+                        <HBox spacing="20" alignment="CENTER">
+                            <RadioButton fx:id="radioCliente" text="Cliente" selected="true">
+                            <toggleGroup>
+                                <ToggleGroup fx:id="ruoloGroup" /></toggleGroup>
+                            </RadioButton>
+                            <RadioButton fx:id="radioRistoratore" text="Ristoratore" toggleGroup="$ruoloGroup" />
+                        </HBox>
+                        <Label fx:id="errorLabel" text="" styleClass="error-label" visible="false" managed="false" maxWidth="Infinity" alignment="CENTER_LEFT" />
+                        <Button fx:id="btnRegistrati" id="btnAccedi" text="Registrati" onAction="#handleRegistrati" mnemonicParsing="false" />
+                        <TextFlow textAlignment="CENTER">
+                            <VBox.margin><Insets bottom="12.0" /></VBox.margin>
+                            <children>
+                                <Text fill="#4da046" text="Hai giÃ  un account? " />
+                                <Text id="linkRegistrati" fill="#4da046"
+                                      text="Accedi Qui"
+                                      onMouseClicked="#handleTornaLogin">
+                                    <cursor><Cursor fx:constant="HAND" /></cursor>
+                                </Text>
+                            </children>
+                        </TextFlow>
+                    </children>
+                </VBox>
+            </children>
+        </VBox>
+    </children>
+</AnchorPane>
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\resources\theknife\client\restaurantCard.css ===
+.ristorante-card {
+    -fx-background-color: #1c1c1c;
+    -fx-background-radius: 10;
+    -fx-border-color: #2a2a2a;
+    -fx-border-width: 1;
+    -fx-border-radius: 10;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.45), 10, 0, 0, 3);
+    -fx-cursor: hand;
+}
+
+.ristorante-card:hover {
+    -fx-background-color: #232323;
+    -fx-border-color: rgba(34, 197, 94, 0.45);
+}
+
+.card-nome {
+    -fx-text-fill: white;
+    -fx-font-size: 16px;
+    -fx-font-weight: bold;
+}
+
+.card-categoria {
+    -fx-text-fill: #a89dc9;
+    -fx-font-size: 12px;
+}
+
+.card-localita {
+    -fx-text-fill: #a1a1aa;
+    -fx-font-size: 12px;
+}
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\resources\theknife\client\RestaurantCardView.fxml ===
+<?xml version="1.0" encoding="UTF-8"?>
+
+<?import javafx.geometry.Insets?>
+<?import javafx.scene.control.Label?>
+<?import javafx.scene.layout.VBox?>
+
+<VBox spacing="4" styleClass="ristorante-card" fx:controller="theknife.client.RestaurantCardController" stylesheets="@restaurantCard.css" xmlns="http://javafx.com/javafx/17" xmlns:fx="http://javafx.com/fxml/1">
+    <padding>
+        <Insets top="14" right="14" bottom="14" left="14" />
+    </padding>
+
+    <Label fx:id="nomeLabel" styleClass="card-nome" />
+    <Label fx:id="categoriaLabel" styleClass="card-categoria" />
+    <Label fx:id="localitaLabel" styleClass="card-localita" />
+</VBox>
+=== C:\Users\david\OneDrive\Desktop\theknife-prova\src\main\resources\theknife\client\RestaurantDetailView.fxml ===
+<?xml version="1.0" encoding="UTF-8"?>
+
+<?import javafx.scene.control.Button?>
+<?import javafx.scene.control.Label?>
+<?import javafx.scene.control.Separator?>
+<?import javafx.scene.layout.AnchorPane?>
+<?import javafx.scene.layout.HBox?>
+<?import javafx.scene.layout.VBox?>
+
+
+<AnchorPane maxHeight="-Infinity" maxWidth="-Infinity" minHeight="-Infinity" minWidth="-Infinity" prefHeight="400.0" prefWidth="600.0" xmlns="http://javafx.com/javafx/26" xmlns:fx="http://javafx.com/fxml/1">
+   <children>
+      <VBox prefHeight="400.0" prefWidth="600.0">
+         <children>
+            <Label text="Nome Ristorante" />
+            <Separator prefWidth="200.0" />
+            <HBox prefHeight="100.0" prefWidth="200.0">
+               <children>
+                  <VBox prefHeight="200.0" prefWidth="100.0">
+                     <children>
+                        <Label text="Media Voti: " />
+                        <Label text="Telefono: " />
+                        <Label text="Indirizo: " />
+                        <Label text="Tipo di Cucina:" />
+                        <Label text="Booking: " />
+                        <Label text="Delivery: " />
+                     </children>
+                  </VBox>
+                  <VBox prefHeight="200.0" prefWidth="100.0">
+                     <children>
+                        <Label text="NaN" />
+                        <Label text="NaN" />
+                        <Label text="NaN" />
+                        <Label text="NaN" />
+                        <Label text="NaN" />
+                        <Label text="NaN" />
+                     </children>
+                  </VBox>
+               </children>
+            </HBox>
+            <Separator prefWidth="200.0" />
+            <VBox prefHeight="200.0" prefWidth="100.0">
+               <children>
+                  <Label text="Descrizione:" />
+                  <Label text="Lorem Ipsum Dolor" />
+               </children>
+            </VBox>
+            <VBox prefHeight="200.0" prefWidth="100.0">
+               <children>
+                  <HBox prefHeight="100.0" prefWidth="200.0">
+                     <children>
+                        <Button mnemonicParsing="false" text="VEDI RECENSIONI" />
+                        <Button mnemonicParsing="false" text="SCRIVI RECENSIONE" />
+                        <Button mnemonicParsing="false" text="AGGIUNGI AI PREFERITI" />
+                     </children>
+                  </HBox>
+                  <Label text="TORNA ALLA LISTA" />
+               </children>
+            </VBox>
+         </children>
+      </VBox>
+   </children>
+</AnchorPane>
